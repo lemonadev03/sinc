@@ -6,7 +6,7 @@ Project-specific guidance for AI coding agents.
 Astryx v0.5.2 · 163 components
 CLI: run every command as `npx astryx <cmd>` (shown below as `astryx ...`).
 
-SETUP (once, in your app entry e.g. main.tsx) — without these, components render unstyled:
+SETUP — `app/layout.tsx` loads `app/globals.css`, which imports the Astryx base styles:
   import "@astryxdesign/core/reset.css";
   import "@astryxdesign/core/astryx.css";
 
