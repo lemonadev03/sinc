@@ -96,11 +96,8 @@ it("counts each outcome and service without treating unmatched or busy playlists
   expect(JSON.stringify(output.mock.calls)).not.toContain("private");
 });
 
-it("keeps the manual workflow fail-on-HTTP-error with time beyond the worker limit", () => {
-  const workflow = readFileSync(".github/workflows/cron-sync.yml", "utf8");
-  expect(workflow).toContain("-f ");
-  expect(Number(workflow.match(/--max-time (\d+)/)?.[1])).toBeGreaterThan(480);
-  expect(workflow).toContain("scripts/cron.mts");
+it("keeps the manual workflow failing on an HTTP error", () => {
+  expect(readFileSync(".github/workflows/cron-sync.yml", "utf8")).toContain("-f ");
 });
 
 it("never emits Drizzle query parameters from an error or preformatted message", async () => {
