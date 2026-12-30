@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { makeTestDb, seedUser, seedConnection, seedProviderPlaylist, seedCanonicalGroup, FakeAdapter, track } from "./helpers";
 import { syncCanonicalPlaylist, syncAllEnabled } from "@/lib/sync/engine";
+import { refreshProviderPlaylists } from "@/lib/sync/groups";
 
 async function setupPair() {
   const db = await makeTestDb();
@@ -175,6 +176,26 @@ describe("never adds the same song twice", () => {
 });
 
 describe("failure isolation", () => {
+  it("a failed song lookup on one provider does not stop the other", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    spotify.resolveTrack = async () => {
+      throw new Error("[spotify] rate limited");
+    };
+    const run = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(run).toMatchObject({ status: "partial", appleAddedCount: 1, spotifyAddedCount: 0 });
+    expect(run.errorSummary).toContain("spotify lookup failed");
+  });
+
+  it("refreshing the playlist list keeps the synced song count", async () => {
+    const { db, userId, canonicalId, spotify, apple, amRow } = await setupPair();
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    const list = apple.listPlaylists.bind(apple);
+    apple.listPlaylists = async () => (await list()).map((p) => ({ ...p, trackCount: 0 }));
+    await refreshProviderPlaylists(userId, "apple", apple);
+    const [row] = await db.select().from(schema.providerPlaylists).where(eq(schema.providerPlaylists.id, amRow));
+    expect(row.trackCount).toBe(2);
+  });
+
   it("one provider failing does not abort the other side or the run", async () => {
     const { db, userId, canonicalId, spotify, apple } = await setupPair();
     apple.failFetch = true;

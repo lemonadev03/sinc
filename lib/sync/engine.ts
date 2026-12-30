@@ -323,7 +323,15 @@ export async function syncCanonicalPlaylist(
           continue;
         }
         // resolve against the provider catalog
-        const resolution = await adapter.resolveTrack(row);
+        let resolution;
+        try {
+          resolution = await adapter.resolveTrack(row);
+        } catch (err) {
+          // Stop looking songs up here, but still add what is already resolved
+          // and let the other provider have its turn.
+          errors.push(`${provider} lookup failed: ${summarizeError(err)}`);
+          break;
+        }
         if (resolution.status === "matched") {
           await upsertTrackMapping(
             db,

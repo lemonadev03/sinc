@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import type { AppDb } from "@/db";
 import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists } from "@/db/schema";
@@ -52,7 +52,11 @@ export async function refreshProviderPlaylists(
           editable: p.editable,
           ownerExternalId: p.ownerExternalId,
           providerRevision: p.providerRevision,
-          trackCount: p.trackCount,
+          // For a synced playlist the engine's own count stays: it guards against
+          // short reads, and Apple's playlist list reports no count at all.
+          trackCount: sql`case when exists (
+            select 1 from ${playlistLinks} where ${playlistLinks.providerPlaylistId} = ${providerPlaylists.id}
+          ) then ${providerPlaylists.trackCount} else ${p.trackCount} end`,
           lastScannedAt: new Date(),
           archivedAt: null,
           musicConnectionId: conn.id,
