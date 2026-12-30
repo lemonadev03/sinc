@@ -11,13 +11,15 @@ on the other within the next 10-minute run. Deletes and reorders never propagate
 
 ## Stack
 
-- Next.js 15 App Router + TypeScript, Tailwind CSS v4
+- Next.js 16 App Router + TypeScript, Tailwind CSS v4
 - Postgres + Drizzle ORM (migrations auto-applied on boot, advisory-locked)
 - Zero-dependency session auth (scrypt password hashing, hashed session tokens in httpOnly cookies)
 - AES-256-GCM encryption for all provider tokens at rest
 - Vitest for the sync engine + auth boundary tests (runs against a real Postgres; see `TEST_DATABASE_URL`)
 
 ## Getting started
+
+Use Node.js 24.24.0 and pnpm 12.31.0.
 
 ```bash
 pnpm install
