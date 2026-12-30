@@ -50,3 +50,50 @@ export function durationsClose(a: number | null | undefined, b: number | null | 
   if (a == null || b == null) return true; // unknown durations don't disqualify
   return Math.abs(a - b) <= DURATION_TOLERANCE_MS;
 }
+
+export type SongIdentity = { isrc?: string | null; title: string; artist: string; durationMs?: number | null };
+
+/** "A" and "A & B" count as the same act: Spotify gives the first artist, Apple the full credit. */
+function sameArtist(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
+}
+
+/**
+ * Looks songs up by "is this the same song?", not by provider ID. Providers
+ * sometimes omit the ISRC, or carry another one for the same recording, so an
+ * equal title, artist and length also counts as the same song.
+ */
+export class SongIndex<T extends SongIdentity> {
+  private byIsrc = new Map<string, T>();
+  private byTitle = new Map<string, { artist: string; song: T }[]>();
+
+  constructor(songs: Iterable<T> = []) {
+    for (const song of songs) this.add(song);
+  }
+
+  add(song: T): void {
+    const isrc = normalizeIsrc(song.isrc);
+    if (isrc && !this.byIsrc.has(isrc)) this.byIsrc.set(isrc, song);
+    const title = normalizeTitle(song.title);
+    const artist = normalizeArtist(song.artist);
+    if (!title || !artist) return;
+    const bucket = this.byTitle.get(title);
+    if (bucket) bucket.push({ artist, song });
+    else this.byTitle.set(title, [{ artist, song }]);
+  }
+
+  find(song: SongIdentity): T | undefined {
+    const isrc = normalizeIsrc(song.isrc);
+    const exact = isrc ? this.byIsrc.get(isrc) : undefined;
+    if (exact) return exact;
+
+    const artist = normalizeArtist(song.artist);
+    if (!artist) return undefined;
+    return this.byTitle.get(normalizeTitle(song.title))?.find((candidate) => {
+      if (!durationsClose(candidate.song.durationMs, song.durationMs)) return false;
+      if (candidate.artist === artist) return true;
+      const lengthsKnown = candidate.song.durationMs != null && song.durationMs != null;
+      return lengthsKnown && sameArtist(candidate.artist, artist);
+    })?.song;
+  }
+}

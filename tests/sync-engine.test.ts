@@ -89,6 +89,91 @@ describe("idempotent additive sync", () => {
   });
 });
 
+describe("never adds the same song twice", () => {
+  it("adds nothing when Apple leaves the ISRC and catalog details out of a read", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+
+    const playlist = apple.playlists.get("am-pl-1")!;
+    const complete = playlist.items;
+    playlist.items = complete.map((t, i) => ({ ...t, isrc: null, providerTrackId: `i.lib${i}`, inCatalog: false }));
+    const degraded = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    playlist.items = complete;
+    const recovered = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+
+    for (const run of [degraded, recovered]) {
+      expect(run).toMatchObject({ status: "success", ingestedCount: 0, appleAddedCount: 0, spotifyAddedCount: 0 });
+    }
+  });
+
+  it("does not re-add songs already duplicated in the database without an ISRC", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    const trackId = crypto.randomUUID();
+    await db.insert(schema.canonicalTracks).values({
+      id: trackId, userId, displayTitle: "Song One", displayArtist: "Artist X", durationMs: 200_000, dedupeKey: "meta:song one|artist x",
+    });
+    await db.insert(schema.canonicalPlaylistTracks).values({
+      canonicalPlaylistId: canonicalId, canonicalTrackId: trackId, position: 3, firstSeenProvider: "apple",
+    });
+    await db.insert(schema.trackMappings).values({
+      id: crypto.randomUUID(), canonicalTrackId: trackId, provider: "apple", providerTrackId: "i.phantom", matchMethod: "metadata",
+    });
+
+    const run = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(run).toMatchObject({ status: "success", appleAddedCount: 0, spotifyAddedCount: 0 });
+  });
+
+  it("keeps out of a playlist that suddenly reads as empty, run after run, but still adds new songs", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    const playlist = apple.playlists.get("am-pl-1")!;
+    const complete = [...playlist.items];
+    const newSong = track({ providerTrackId: "sp7", isrc: "DDD000000004", title: "Brand New", artist: "Artist N" });
+    spotify.playlists.get("sp-pl-1")!.items.push(newSong);
+    apple.catalog.push({ ...newSong, providerTrackId: "am7" });
+
+    apple.addedCalls = [];
+    for (let i = 0; i < 3; i++) {
+      playlist.items = [];
+      const run = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+      expect(run.status).toBe("partial");
+      expect(run.errorSummary).toContain("were not added again");
+    }
+    expect(apple.addedCalls.map((c) => c.trackIds)).toEqual([["am7"]]);
+
+    playlist.items = [...complete, { ...newSong, providerTrackId: "am7" }];
+    const recovered = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(recovered).toMatchObject({ status: "success", appleAddedCount: 0 });
+  });
+
+  it("isolates a song the provider refuses, then leaves it alone for a while", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    for (const n of ["8", "9"]) {
+      const song = track({ providerTrackId: `sp${n}`, isrc: `EEE00000000${n}`, title: `Extra ${n}`, artist: "Artist E" });
+      spotify.playlists.get("sp-pl-1")!.items.push(song);
+      apple.catalog.push({ ...song, providerTrackId: `am${n}` });
+    }
+    const add = apple.addTracks.bind(apple);
+    const attempts: string[][] = [];
+    apple.addTracks = async (id, ids) => {
+      attempts.push(ids);
+      if (ids.includes("am8")) throw new Error("[apple] 500 Unable to update tracks");
+      return add(id, ids);
+    };
+
+    const first = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(first.errorSummary).toContain("apple add failed");
+    expect(first.appleAddedCount).toBe(0);
+    const second = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(second).toMatchObject({ appleAddedCount: 2, unmatchedCount: 1, errorSummary: null });
+    const before = attempts.length;
+    const third = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(third.appleAddedCount).toBe(0);
+    expect(attempts).toHaveLength(before);
+  });
+});
+
 describe("failure isolation", () => {
   it("one provider failing does not abort the other side or the run", async () => {
     const { db, userId, canonicalId, spotify, apple } = await setupPair();
@@ -148,6 +233,13 @@ describe("overlap protection", () => {
     const outcome = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
     expect(outcome.status).toBe("skipped");
     expect(spotify.addedCalls).toHaveLength(0);
+  });
+
+  it("lets only one of two simultaneous runs through", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    const runs = await Promise.all([1, 2, 3].map(() => syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db)));
+    expect(runs.filter((r) => r.status !== "skipped")).toHaveLength(1);
+    expect(apple.addedCalls).toHaveLength(1);
   });
 
   it("takes over a stale running claim", async () => {

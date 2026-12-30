@@ -1,6 +1,7 @@
 import { SignJWT, importPKCS8 } from "jose";
 import { providerFetch, providerFetchJson } from "./http";
 import {
+  IncompletePlaylistError,
   type CreatePlaylistInput,
   type MusicProviderAdapter,
   type ProviderPlaylist,
@@ -58,6 +59,8 @@ type AmAttributes = {
   hasCatalog?: boolean;
   trackCount?: number;
   url?: string;
+  /** library songs carry the catalog id here even when the catalog relationship is missing */
+  playParams?: { catalogId?: string };
 };
 
 type AmResource = {
@@ -115,6 +118,8 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
   async getPlaylistItems(playlistId: string): Promise<ProviderTrack[]> {
     const out: ProviderTrack[] = [];
     let offset = 0;
+    let received = 0;
+    let expected: number | null = null;
     for (;;) {
       const url = `/v1/me/library/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100&offset=${offset}&include=catalog`;
       const res = await this.raw(url);
@@ -123,7 +128,7 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
         // Apple 404s (code 40403, "No related resources") the tracks
         // relationship of an EMPTY library playlist instead of returning [].
         // A genuinely deleted playlist 404s with a different code.
-        if (body?.errors?.[0]?.code === "40403") return out;
+        if (body?.errors?.[0]?.code === "40403") break;
         const err = new Error(`[apple] GET ${url} -> 404 playlist missing`);
         (err as Error & { status?: number }).status = 404;
         throw err;
@@ -134,15 +139,18 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
         (err as Error & { status?: number }).status = res.status;
         throw err;
       }
-      const page = (await res.json()) as { data: AmResource[] };
+      const page = (await res.json()) as { data: AmResource[]; meta?: { total?: number } };
+      received += (page.data ?? []).length;
+      expected = page.meta?.total ?? expected;
       for (const item of page.data ?? []) {
         // `include=catalog` materializes catalog attributes in relationships when available
         const catalog = item.relationships?.catalog?.data?.[0];
+        const catalogId = catalog?.id ?? item.attributes?.playParams?.catalogId;
         const attrs = catalog?.attributes ?? item.attributes ?? {};
         const title = attrs.name ?? item.attributes?.name;
         if (!title) continue;
         out.push({
-          providerTrackId: catalog?.id ?? item.id,
+          providerTrackId: catalogId ?? item.id,
           providerUri: null,
           isrc: normalizeIsrc(attrs.isrc),
           title,
@@ -151,11 +159,15 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
           durationMs: attrs.durationInMillis ?? item.attributes?.durationInMillis ?? null,
           explicit: attrs.contentRating === "explicit",
           isLocal: false,
-          inCatalog: Boolean(catalog?.id),
+          inCatalog: Boolean(catalogId),
         });
       }
       if ((page.data ?? []).length < 100 || out.length > 10_000) break;
       offset += 100;
+    }
+    // Acting on a partial read would re-add every song it left out.
+    if (expected !== null && received !== expected) {
+      throw new IncompletePlaylistError("apple", received, expected);
     }
     return out;
   }

@@ -72,11 +72,21 @@ runs, stale takeover after 15 min):
 4. Resolve missing tracks using existing `TrackMapping` → ISRC → provider catalog ISRC lookup
    (Apple `filter[isrc]`) → normalized metadata + duration + explicitness scoring. Low-confidence
    matches become visible `UnmatchedTrack` rows with retry, never silent wrong adds.
-5. Append in batches; record a `SyncRun` with counts and error summary. A provider failure marks
+5. Append in batches, never repeating a failed add in the same run (the provider may have applied it);
+   record a `SyncRun` with counts and error summary. A provider failure marks
    the run `partial` and never aborts other playlists or users.
 
-The every-10-minute job is `POST /api/cron/sync` (also GET for Vercel Cron, configured in
-`vercel.json`), authenticated with `Bearer ${CRON_SECRET}`.
+Safeguards against adding a song twice:
+
+- A read whose length differs from the total the provider reports is rejected.
+- A song counts as present by provider ID, ISRC, or equal title, artist and length, so a read that
+  leaves out catalog details doesn't make songs look new or missing.
+- When a playlist shrank and many known songs are gone, those songs are not put back. New songs still sync.
+- After a rejected batch, the next run adds songs one at a time. A song the provider refuses is listed as
+  unmatched and tried again after 6 hours.
+
+The every-10-minute job is `scripts/cron.mts` (`pnpm worker`): one sync of every enabled playlist, then
+exit, with an 8-minute limit. `POST /api/cron/sync` with `Bearer ${CRON_SECRET}` runs the same sync by hand.
 
 ## Spotify AI-policy compliance
 
@@ -98,17 +108,19 @@ rendered from our own inventory tables; typed/selection actions resolve in appli
 ```bash
 npm run dev         # dev server
 npm run build       # production build
-npm run test        # vitest suite (25 tests)
+npm run test        # vitest suite
 npm run typecheck   # tsc --noEmit
 npm run db:generate # regenerate migrations after schema changes
 ```
 
 ## Deployment notes
 
-- **Railway** (primary target): add a Postgres service, set `DATABASE_URL` from it, set
-  `APP_URL`/`ENCRYPTION_KEY`/`CRON_SECRET` (+ provider creds), deploy from the repo. For the
-  every-10-minute job, schedule a request to `POST /api/cron/sync` with `Authorization: Bearer
-  ${CRON_SECRET}` (Railway scheduled jobs / GitHub Actions schedule both work).
+- **Railway** runs three services from this repo's `main`: the web app, `sinc-cron`, and Postgres.
+  Settings live on the services, not in a config file.
+  - Web: Serverless on, so it sleeps when nobody visits. `NEXT_TELEMETRY_DISABLED=1`, and idle database
+    connections close after 20 seconds, because either one would keep it awake.
+  - `sinc-cron`: start command `pnpm worker`, cron schedule `*/10 * * * *`, restart policy Never.
+  - To restart after a stop: Postgres first, then the web app, then `sinc-cron`.
 - Set `CRON_SECRET` in production; the cron endpoint refuses to run without it.
 - Verify Apple Media User Token retention against current MusicKit behavior before launch — if
   Apple changes MUT reusability, surface it as a blocker rather than shipping silent failures.

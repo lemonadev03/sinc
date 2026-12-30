@@ -1,6 +1,7 @@
 import { ProviderRateLimitError } from "./types";
 
 const MAX_RETRIES = 3;
+const REQUEST_TIMEOUT_MS = 30_000;
 
 export async function providerFetch(
   provider: "spotify" | "apple",
@@ -8,12 +9,17 @@ export async function providerFetch(
   init: RequestInit & { providerHeaders?: Record<string, string> } = {}
 ): Promise<Response> {
   let attempt = 0;
+  // A 5xx on a write is ambiguous: the provider may have applied it before
+  // failing. Repeating the request can add the same songs again, so only reads
+  // are retried. A 429 was never processed and is safe to retry for both.
+  const isRead = (init.method ?? "GET").toUpperCase() === "GET";
   // exponential backoff; 429 honors Retry-After
   for (;;) {
     const res = await fetch(url, {
       ...init,
       headers: { "Content-Type": "application/json", ...(init.providerHeaders ?? init.headers) },
       cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (res.status === 429 && attempt < MAX_RETRIES) {
       const retryAfter = Number(res.headers.get("retry-after") ?? "2");
@@ -22,7 +28,7 @@ export async function providerFetch(
       attempt += 1;
       continue;
     }
-    if (res.status >= 500 && attempt < MAX_RETRIES) {
+    if (res.status >= 500 && isRead && attempt < MAX_RETRIES) {
       await sleep(2 ** attempt * 500);
       attempt += 1;
       continue;
