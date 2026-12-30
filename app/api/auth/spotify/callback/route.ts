@@ -9,6 +9,7 @@ import { exchangeSpotifyCode } from "@/lib/providers/spotify";
 import { providerFetchJson } from "@/lib/providers/http";
 import { refreshProviderPlaylists } from "@/lib/sync/groups";
 import { getSpotifyAdapter } from "@/lib/providers";
+import { getSessionUser } from "@/lib/auth";
 import { log } from "@/lib/log";
 import { SPOTIFY_STATE_COOKIE } from "@/lib/constants";
 
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(`${base}/settings/connections?error=oauth_state`);
   }
   const userId = state.split(".")[1];
-  if (!userId) return NextResponse.redirect(`${base}/settings/connections?error=oauth_state`);
+  if (!userId || (await getSessionUser())?.id !== userId) return NextResponse.redirect(`${base}/settings/connections?error=oauth_state`);
   if (!spotifyConfigured()) {
     return NextResponse.redirect(`${base}/settings/connections?error=not_configured`);
   }
@@ -52,9 +53,10 @@ export async function GET(req: NextRequest) {
       accessTokenEncrypted: encryptSecret(exchanged.accessToken),
       refreshTokenEncrypted: exchanged.refreshToken
         ? encryptSecret(exchanged.refreshToken)
-        : existing?.refreshTokenEncrypted ?? null,
+        : undefined, // Preserve any rotation committed while authorization was in flight.
       tokenExpiresAt: new Date(Date.now() + exchanged.expiresInSeconds * 1000),
       needsReconnect: false,
+      connectedAt: new Date(),
       lastValidatedAt: new Date(),
     };
 
@@ -65,7 +67,6 @@ export async function GET(req: NextRequest) {
         id: crypto.randomUUID(),
         userId,
         provider: "spotify",
-        connectedAt: new Date(),
         ...values,
       });
     }
@@ -74,13 +75,13 @@ export async function GET(req: NextRequest) {
     try {
       const adapter = await getSpotifyAdapter(userId);
       if (adapter) await refreshProviderPlaylists(userId, "spotify", adapter);
-    } catch (err) {
-      log.warn("initial spotify playlist index failed", { err: (err as Error).message });
+    } catch {
+      log.warn("initial spotify playlist index failed", { err: "request_failed" });
     }
 
     return NextResponse.redirect(`${base}/onboarding?connected=spotify`);
-  } catch (err) {
-    log.error("spotify oauth callback failed", { err: (err as Error).message });
+  } catch {
+    log.error("spotify oauth callback failed", { err: "request_failed" });
     return NextResponse.redirect(`${base}/settings/connections?error=spotify_failed`);
   }
 }

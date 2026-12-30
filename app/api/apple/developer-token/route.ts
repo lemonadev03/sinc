@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { appleConfigured, config } from "@/lib/config";
-import { getAppleDeveloperToken } from "@/lib/providers/apple";
+import { appleConfigured, config, getAppUrl } from "@/lib/config";
+import { createAppleWebToken } from "@/lib/providers/apple-web-token";
 import { getSessionUser } from "@/lib/auth";
+import { log } from "@/lib/log";
 
 export async function GET() {
   const user = await getSessionUser();
@@ -9,6 +10,14 @@ export async function GET() {
   if (!appleConfigured()) {
     return NextResponse.json({ error: "Apple Music is not configured on this server" }, { status: 503 });
   }
-  const { developerToken, expiresInSeconds } = await getAppleDeveloperToken(config.apple);
-  return NextResponse.json({ developerToken, expiresIn: expiresInSeconds });
+  try {
+    const { developerToken, expiresInSeconds } = await createAppleWebToken(config.apple, new URL(getAppUrl()).origin);
+    return NextResponse.json(
+      { developerToken, expiresIn: expiresInSeconds },
+      { headers: { "Cache-Control": "no-store" } }
+    );
+  } catch {
+    log.error("could not sign the Apple Music web token");
+    return NextResponse.json({ error: "Apple Music is not configured on this server" }, { status: 500 });
+  }
 }

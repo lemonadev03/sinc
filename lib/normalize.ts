@@ -3,27 +3,23 @@
  * Pure functions — no provider APIs, no LLMs.
  */
 
-const FEAT_RE = /\s*[([]\s*(feat|ft|with)\.?\s+.*[)\]]/gi;
-const VERSION_NOISE = [
-  /\s*[-–(]\s*(remaster(ed)?([^\])]*))?\s*([)\]])?/gi,
-  /\b\d{4}\s+(remaster(ed)?|version|mix|edition)\b/gi,
-  /\b(remaster(ed)?|single version|album version|radio edit|mono|stereo|deluxe|explicit|clean)\b/gi,
-  /\s*[-–]\s*(from|feat)\b.*$/gi,
-];
+function clean(value: string): string {
+  return value.toLowerCase().normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/['’‘ʼ]/g, "")
+    .replace(/[^\p{L}\p{N}&]+/gu, " ")
+    .trim();
+}
 
 export function normalizeTitle(title: string): string {
-  let t = title.toLowerCase();
-  t = t.replace(FEAT_RE, " ");
-  for (const re of VERSION_NOISE) t = t.replace(re, " ");
-  t = t.replace(/[^\p{L}\p{N}\s&]/gu, " ");
-  return t.replace(/\s+/g, " ").trim();
+  return clean(title
+    .replace(/[([]\s*(?:feat(?:uring)?|ft|with)\.?\s+[^)\]]+[)\]]/gi, " ")
+    .replace(/\s+[-–—]\s*feat\.?\s+[^()[\]]+$/i, "")
+    .replace(/(?:\s*[-–—([]\s*|\s+)(?:\d{4}\s+)?remaster(?:ed)?(?:\s+(?:version|\d{4}))?\s*[)\]]?$/i, ""));
 }
 
 export function normalizeArtist(artist: string): string {
-  let a = artist.toLowerCase();
-  a = a.replace(/\s*(feat|ft|with)\.?\s+.*$/gi, " ");
-  a = a.replace(/[^\p{L}\p{N}\s&]/gu, " ");
-  return a.replace(/\s+/g, " ").trim();
+  return clean(artist.replace(/\s+(?:feat(?:uring)?|ft|with)\.?\s+.*$/i, ""));
 }
 
 export function normalizeIsrc(isrc: string | null | undefined): string | null {
@@ -54,8 +50,19 @@ export function durationsClose(a: number | null | undefined, b: number | null | 
 export type SongIdentity = { isrc?: string | null; title: string; artist: string; durationMs?: number | null };
 
 /** Spotify gives the first artist, Apple the full credit ("A, B & C"). */
-function firstArtist(artist: string): string {
-  return normalizeArtist(artist.split(/\s*[,&]\s*|\s+(?:x|and)\s+/i)[0]);
+export function primaryCredit(artist: string): string {
+  return artist.split(/\s*,\s*|\s+(?:&|x|and|feat\.?|ft\.?|with)\s+/i)[0].trim();
+}
+
+export function metadataMatches(song: SongIdentity, candidate: SongIdentity): boolean {
+  const title = normalizeTitle(song.title);
+  const artist = normalizeArtist(song.artist);
+  if (!title || !artist || title !== normalizeTitle(candidate.title)) return false;
+  if (!durationsClose(song.durationMs, candidate.durationMs)) return false;
+  if (artist === normalizeArtist(candidate.artist)) return true;
+  const first = normalizeArtist(primaryCredit(song.artist));
+  return !!first && first === normalizeArtist(primaryCredit(candidate.artist))
+    && (first === artist || first === normalizeArtist(candidate.artist));
 }
 
 /**
@@ -65,7 +72,7 @@ function firstArtist(artist: string): string {
  */
 export class SongIndex<T extends SongIdentity> {
   private byIsrc = new Map<string, T>();
-  private byTitle = new Map<string, { artist: string; first: string; song: T }[]>();
+  private byTitle = new Map<string, T[]>();
 
   constructor(songs: Iterable<T> = []) {
     for (const song of songs) this.add(song);
@@ -78,9 +85,8 @@ export class SongIndex<T extends SongIdentity> {
     const artist = normalizeArtist(song.artist);
     if (!title || !artist) return;
     const bucket = this.byTitle.get(title);
-    const entry = { artist, first: firstArtist(song.artist), song };
-    if (bucket) bucket.push(entry);
-    else this.byTitle.set(title, [entry]);
+    if (bucket) bucket.push(song);
+    else this.byTitle.set(title, [song]);
   }
 
   find(song: SongIdentity): T | undefined {
@@ -88,13 +94,6 @@ export class SongIndex<T extends SongIdentity> {
     const exact = isrc ? this.byIsrc.get(isrc) : undefined;
     if (exact) return exact;
 
-    const artist = normalizeArtist(song.artist);
-    if (!artist) return undefined;
-    return this.byTitle.get(normalizeTitle(song.title))?.find((candidate) => {
-      if (!durationsClose(candidate.song.durationMs, song.durationMs)) return false;
-      if (candidate.artist === artist) return true;
-      const lengthsKnown = candidate.song.durationMs != null && song.durationMs != null;
-      return lengthsKnown && candidate.first !== "" && candidate.first === firstArtist(song.artist);
-    })?.song;
+    return this.byTitle.get(normalizeTitle(song.title))?.find((candidate) => metadataMatches(song, candidate));
   }
 }

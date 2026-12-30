@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { SpotifyAdapter } from "@/lib/providers/spotify";
+import { SpotifyAdapter, SPOTIFY_SCOPES } from "@/lib/providers/spotify";
 import { AppleMusicAdapter } from "@/lib/providers/apple";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -152,7 +152,7 @@ describe("AppleMusicAdapter (real adapter, stubbed HTTP)", () => {
       vi.fn(async (url: string | URL) => {
         const u = String(url);
         if (u.includes("filter[isrc]=GBAAA0000042")) {
-          return jsonResponse({ data: [{ id: "am-song-42", type: "songs", attributes: { name: "Hit", artistName: "Star" } }] });
+          return jsonResponse({ data: [{ id: "42", type: "songs", attributes: { name: "Hit", artistName: "Star" } }] });
         }
         throw new Error(`unexpected fetch: ${u}`);
       })
@@ -160,7 +160,7 @@ describe("AppleMusicAdapter (real adapter, stubbed HTTP)", () => {
 
     const adapter = new AppleMusicAdapter(devToken, async () => "mut", "gb");
     const res = await adapter.resolveTrack({ isrc: "GBAAA0000042", title: "Hit", artist: "Star", durationMs: 180000 });
-    expect(res).toMatchObject({ status: "matched", providerTrackId: "am-song-42", matchMethod: "isrc" });
+    expect(res).toMatchObject({ status: "matched", providerTrackId: "42", matchMethod: "isrc" });
   });
 
   it("treats 404/40403 on playlist tracks as an empty playlist, not an error", async () => {
@@ -187,4 +187,87 @@ describe("AppleMusicAdapter (real adapter, stubbed HTTP)", () => {
     const adapter = new AppleMusicAdapter(devToken, async () => "mut", "us");
     await expect(adapter.getPlaylistItems("p.deleted")).rejects.toThrow("playlist missing");
   });
+});
+
+const spotify = new SpotifyAdapter(async () => "token", "owner");
+const apple = new AppleMusicAdapter(async () => "developer", async () => "user", "ph");
+const song = { isrc: null, title: "Morning", artist: "North", durationMs: 200000 };
+
+it("requests collaborative scope and follows Spotify next even on a short page", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ items: [], next: "https://api.spotify.com/v1/me/playlists?cursor=two" }))
+    .mockResolvedValueOnce(jsonResponse({ items: [{ id: "a", collaborative: true, owner: { id: "other" } }] }));
+  vi.stubGlobal("fetch", fetch);
+  expect(SPOTIFY_SCOPES.split(" ")).toContain("playlist-read-collaborative");
+  expect(await spotify.listPlaylists()).toMatchObject([{ editable: true }]);
+  expect(fetch.mock.calls[1][0]).toContain("cursor=two");
+});
+
+it("uses next for both providers and counts filtered videos toward the raw total", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ items: [], total: 1, next: "https://api.spotify.com/v1/playlists/p/items?cursor=2" }))
+    .mockResolvedValueOnce(jsonResponse({ items: [{ item: { type: "track", id: "s" } }] }))
+    .mockResolvedValueOnce(jsonResponse({ data: [], next: "/v1/me/library/playlists?cursor=2" }))
+    .mockResolvedValueOnce(jsonResponse({ data: [{ id: "p" }] }))
+    .mockResolvedValueOnce(jsonResponse({
+      data: [{ type: "library-music-videos", id: "v", attributes: { name: "Film", playParams: { catalogId: "81" } } }],
+      meta: { total: 2 }, next: "/v1/me/library/playlists/p/tracks?cursor=2",
+    }))
+    .mockResolvedValueOnce(jsonResponse({ data: [{ type: "songs", id: "43", attributes: { name: "Song" } }] }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await spotify.getPlaylistItems("p")).toHaveLength(1);
+  expect(await apple.listPlaylists()).toHaveLength(1);
+  expect(await apple.getPlaylistItems("p")).toMatchObject([{ providerTrackId: "43" }]);
+  expect(fetch).toHaveBeenCalledTimes(6);
+});
+
+it("never retries an ambiguous create or posts a library ID", async () => {
+  const fetch = vi.fn(async () => jsonResponse({ detail: "private" }, 502));
+  vi.stubGlobal("fetch", fetch);
+  await expect(apple.createPlaylist({ name: "Playlist" })).rejects.toThrow("502");
+  await expect(apple.addTracks("p", ["library-only"])).rejects.toThrow("invalid_catalog_id");
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("searches Spotify by ISRC before any metadata query", async () => {
+  const isrc = "ZZAAA1234567";
+  const fetch = vi.fn().mockResolvedValue(jsonResponse({ tracks: { items: [{ id: "s", external_ids: { isrc } }] } }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await spotify.resolveTrack({ ...song, isrc })).toMatchObject({ matchMethod: "isrc" });
+  expect(new URL(fetch.mock.calls[0][0]).searchParams.get("q")).toBe(`isrc:${isrc}`);
+});
+
+it("handles a joint credit in either direction and rejects a different duration, rating or version", async () => {
+  const sp = { type: "track", id: "s", artists: [{ name: "North" }], name: "Morning", duration_ms: 200000 };
+  const am = { name: "Morning", artistName: "North & South", durationInMillis: 200000 };
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ tracks: { items: [sp] } }))
+    .mockResolvedValueOnce(jsonResponse({ results: { songs: { data: [{ id: "1", type: "songs", attributes: am }] } } }))
+    .mockResolvedValueOnce(jsonResponse({ tracks: { items: [
+      { ...sp, duration_ms: 210000 }, { ...sp, explicit: true }, { ...sp, name: "Morning (Radio Edit)" },
+    ] } }))
+    .mockResolvedValueOnce(jsonResponse({ results: { songs: { data: [
+      { id: "2", type: "songs", attributes: { ...am, artistName: "North", durationInMillis: 210000 } },
+    ] } } }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await spotify.resolveTrack({ ...song, artist: "North & South" })).toMatchObject({ status: "matched" });
+  expect(new URL(fetch.mock.calls[0][0]).searchParams.get("q")).toContain('artist:"North"');
+  expect(await apple.resolveTrack(song)).toMatchObject({ status: "matched" });
+  expect(await spotify.resolveTrack({ ...song, explicitHint: false })).toMatchObject({ status: "unmatched" });
+  expect(await apple.resolveTrack(song)).toMatchObject({ status: "unmatched" });
+});
+
+it("selects a playable Apple ISRC result with matching rating and nearest duration", async () => {
+  const entry = (id: string, durationInMillis: number, contentRating: string, playParams?: object) =>
+    ({ id, type: "songs", attributes: { durationInMillis, contentRating, playParams } });
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ data: [
+    entry("1", 200000, "explicit"), entry("2", 200000, "clean", {}),
+    entry("3", 202000, "explicit", {}), entry("4", 200100, "explicit", {}),
+  ] })));
+  expect(await apple.resolveTrack({ ...song, isrc: "ZZAAA1234567", explicitHint: true })).toMatchObject({ providerTrackId: "4" });
+});
+
+it("excludes URLs, queries and bodies from provider errors", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "secret song" }, 400)));
+  await expect(spotify.searchTracks("secret song")).rejects.toThrow(/^\[spotify\] GET 400 request_failed$/);
 });

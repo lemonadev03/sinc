@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { makeTestDb, seedUser, seedConnection, seedProviderPlaylist, seedCanonicalGroup } from "./helpers";
-import { createSyncGroup, linkProviderPlaylist } from "@/lib/sync/groups";
+import { createSyncGroup } from "@/lib/sync/groups";
 import { hashPassword } from "@/lib/crypto";
 
 describe("auth + ownership boundaries", () => {
@@ -36,7 +36,7 @@ describe("auth + ownership boundaries", () => {
     const ownRow = await seedProviderPlaylist(db, attacker, await seedConnection(db, attacker, "spotify"), "spotify", "Own");
     const canonicalId = await seedCanonicalGroup(db, attacker, [ownRow]);
 
-    const result = await linkProviderPlaylist(attacker, canonicalId, foreignRow);
+    const result = await createSyncGroup(attacker, { providerPlaylistRowIds: [ownRow, foreignRow] });
     expect(result.ok).toBe(false);
 
     const links = await db.select().from(schema.playlistLinks).where(eq(schema.playlistLinks.canonicalPlaylistId, canonicalId));
@@ -80,7 +80,7 @@ describe("auth + ownership boundaries", () => {
   it("stores only hashed passwords", async () => {
     const db = await makeTestDb();
     const id = crypto.randomUUID();
-    await db.insert(schema.users).values({ id, email: "pw@test.dev", passwordHash: hashPassword("super-secret-9") });
+    await db.insert(schema.users).values({ id, email: "pw@test.dev", passwordHash: await hashPassword("super-secret-9") });
     const row = (await db.select().from(schema.users).where(eq(schema.users.id, id)))[0];
     expect(row.passwordHash).not.toContain("super-secret-9");
     expect(row.passwordHash.startsWith("scrypt.")).toBe(true);

@@ -3,9 +3,10 @@ import {
   createDecipheriv,
   createHash,
   randomBytes,
-  scryptSync,
+  scrypt,
   timingSafeEqual,
 } from "node:crypto";
+import { promisify } from "node:util";
 import { config } from "./config";
 
 const ALGO = "aes-256-gcm";
@@ -33,17 +34,20 @@ export function decryptSecret(payload: string): string {
 
 // --- password hashing (scrypt) ---
 
-export function hashPassword(password: string): string {
+/** Runs off the main thread, so a burst of sign-ins doesn't stall every page. */
+const derive = promisify<string, Buffer, number, Buffer>(scrypt);
+
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const hash = scryptSync(password, salt, 64);
+  const hash = await derive(password, salt, 64);
   return `scrypt.${salt.toString("base64")}.${hash.toString("base64")}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [scheme, saltB64, hashB64] = stored.split(".");
   if (scheme !== "scrypt" || !saltB64 || !hashB64) return false;
   const expected = Buffer.from(hashB64, "base64");
-  const actual = scryptSync(password, Buffer.from(saltB64, "base64"), expected.length);
+  const actual = await derive(password, Buffer.from(saltB64, "base64"), expected.length);
   return timingSafeEqual(expected, actual);
 }
 

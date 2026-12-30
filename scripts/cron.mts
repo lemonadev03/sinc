@@ -5,8 +5,8 @@
  * ends itself at the time limit.
  */
 import { closeDb } from "../db";
-import { log } from "../lib/log";
-import { releaseActiveRuns, summarizeError, syncAllEnabled } from "../lib/sync/engine";
+import { log, reportSync } from "../lib/log";
+import { releaseActiveRuns, syncAllEnabled } from "../lib/sync/engine";
 
 const TIME_LIMIT_MS = 8 * 60 * 1000;
 const SHUTDOWN_LIMIT_MS = 10_000;
@@ -18,7 +18,7 @@ async function stop(reason: string): Promise<void> {
   stopping = true;
   log.error("sync run stopped early", { reason });
   setTimeout(() => process.exit(1), SHUTDOWN_LIMIT_MS).unref();
-  await releaseActiveRuns(reason).catch((err) => log.error("could not release runs", { err: summarizeError(err) }));
+  await releaseActiveRuns(reason).catch((err) => log.error("could not release runs", { err }));
   process.exit(1);
 }
 
@@ -27,11 +27,10 @@ process.on("SIGTERM", () => void stop("stopped by the host"));
 
 try {
   const startedAt = Date.now();
-  const { attempted, results } = await syncAllEnabled();
-  const statuses = Object.values(results).map((r) => r.status);
-  log.info("sync run complete", { attempted, statuses, seconds: Math.round((Date.now() - startedAt) / 1000) });
+  const report = reportSync(await syncAllEnabled(), startedAt);
   await closeDb();
-  process.exit(0);
+  process.exit(report.ok ? 0 : 1);
 } catch (err) {
-  await stop(`crashed: ${summarizeError(err)}`);
+  log.error("sync run crashed", { err });
+  await stop("sync run crashed");
 }

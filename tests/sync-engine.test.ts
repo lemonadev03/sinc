@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { makeTestDb, seedUser, seedConnection, seedProviderPlaylist, seedCanonicalGroup, FakeAdapter, track } from "./helpers";
 import { syncCanonicalPlaylist, syncAllEnabled } from "@/lib/sync/engine";
+import { ServiceError } from "@/lib/providers/http";
 import { ProviderRateLimitError } from "@/lib/providers/types";
 import { disconnectProvider, refreshProviderPlaylists } from "@/lib/sync/groups";
 
@@ -143,7 +144,7 @@ describe("never adds the same song twice", () => {
     expect(apple.addedCalls.map((c) => c.trackIds)).toEqual([["am7"]]);
   });
 
-  it("never repeats a failed add blindly, then retries leftovers one at a time and gives up", async () => {
+  it("keeps an ambiguous batch reserved even after repeated incomplete reads", async () => {
     const { db, userId, canonicalId, spotify, apple } = await setupPair();
     for (const n of ["8", "9"]) {
       const song = track({ providerTrackId: `sp${n}`, isrc: `EEE00000000${n}`, title: `Extra ${n}`, artist: "Artist E" });
@@ -169,9 +170,9 @@ describe("never adds the same song twice", () => {
       await db.update(schema.playlistPlacements).set({ updatedAt: new Date(Date.now() - 1000 * 60 * 60 * 24 * 30) });
       await run();
     }
-    expect(attempts.slice(1)).toEqual([["am8"], ["am8"], ["am8"], ["am8"]]);
+    expect(attempts).toHaveLength(1);
     const open = await db.select().from(schema.unmatchedTracks).where(eq(schema.unmatchedTracks.status, "open"));
-    expect(open).toHaveLength(1);
+    expect(open).toHaveLength(0);
   });
 
   it("tries again in the next run after a rate limit, since nothing was added", async () => {
@@ -186,13 +187,49 @@ describe("never adds the same song twice", () => {
     expect(next).toMatchObject({ status: "success", appleAddedCount: 1 });
   });
 
-  it("sends a song once when two sync groups share a playlist and run together", async () => {
-    const { db, userId, canonicalId, spotify, apple, spRow, amRow } = await setupPair();
-    const second = await seedCanonicalGroup(db, userId, [spRow, amRow]);
-    await Promise.allSettled([canonicalId, second].map((id) => syncCanonicalPlaylist(userId, id, "cron", { spotify, apple }, db)));
-    await Promise.allSettled([canonicalId, second].map((id) => syncCanonicalPlaylist(userId, id, "cron", { spotify, apple }, db)));
-    expect(apple.addedCalls.flatMap((c) => c.trackIds)).toEqual(["am1"]);
+  it("lets only one of two collaborators add a song to the playlist they share", async () => {
+    const { db, spotify, apple, userId, canonicalId } = await setupPair();
+    const other = await seedUser(db, "other@test.dev");
+    const otherSp = await seedProviderPlaylist(db, other, await seedConnection(db, other, "spotify"), "spotify", "Gym", "sp-row-2");
+    const otherAm = await seedProviderPlaylist(db, other, await seedConnection(db, other, "apple"), "apple", "Gym", "am-row-2");
+    await db.update(schema.providerPlaylists).set({ providerPlaylistId: "sp-pl-1" }).where(eq(schema.providerPlaylists.id, otherSp));
+    await db.update(schema.providerPlaylists).set({ providerPlaylistId: "am-pl-1" }).where(eq(schema.providerPlaylists.id, otherAm));
+    const otherGroup = await seedCanonicalGroup(db, other, [otherSp, otherAm]);
+
+    // Both runs read the playlist before either one adds to it.
+    let waiting = 0;
+    let open!: () => void;
+    const bothRead = new Promise<void>((resolve) => (open = resolve));
+    const read = apple.getPlaylistItems.bind(apple);
+    apple.getPlaylistItems = async (id) => {
+      const items = await read(id);
+      if (++waiting === 2) open();
+      await bothRead;
+      return items;
+    };
+    await Promise.all([
+      syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db),
+      syncCanonicalPlaylist(other, otherGroup, "manual", { spotify, apple }, db),
+    ]);
     expect(spotify.addedCalls.flatMap((c) => c.trackIds)).toEqual(["sp3"]);
+    expect(apple.addedCalls.flatMap((c) => c.trackIds)).toEqual(["am1"]);
+  });
+
+  it("keeps a longer recording apart from one with the same credits and no ISRC", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    spotify.playlists.get("sp-pl-1")!.items.push(
+      track({ providerTrackId: "short", title: "Same Name", artist: "Artist Q", durationMs: 120_000 }),
+      track({ providerTrackId: "long", isrc: "EEE000000005", title: "Same Name", artist: "Artist Q", durationMs: 300_000 })
+    );
+    const run = await syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db);
+    expect(run.ingestedCount).toBe(4);
+    const rows = await db.select().from(schema.canonicalTracks).where(eq(schema.canonicalTracks.displayTitle, "Same Name"));
+    expect(rows.map((r) => r.durationMs).sort()).toEqual([120_000, 300_000]);
+  });
+
+  it("rejects a second link for the same service playlist", async () => {
+    const { db, userId, spRow } = await setupPair();
+    await expect(seedCanonicalGroup(db, userId, [spRow])).rejects.toMatchObject({ cause: { code: "23505" } });
   });
 
   it("sends a catalog song once when two saved songs stand for it", async () => {
@@ -215,15 +252,15 @@ describe("never adds the same song twice", () => {
     for (let i = 0; i < 3; i++) await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
     expect(sent.filter((id) => id === "amT")).toHaveLength(1);
 
-    // the retry goes through, and an empty read afterwards doesn't bring in the twin
+    // Even after the outage, an empty read cannot bring in the twin.
     fail = false;
     await db.update(schema.playlistPlacements).set({ updatedAt: new Date(0) });
     await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
     await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
-    expect(sent.filter((id) => id === "amT")).toHaveLength(2);
+    expect(sent.filter((id) => id === "amT")).toHaveLength(1);
   });
 
-  it("retries the ID it first sent, even if the song's mapping changed", async () => {
+  it("keeps a reservation even if the song's mapping changed", async () => {
     const { db, userId, canonicalId, spotify, apple } = await setupPair();
     const sent: string[] = [];
     apple.addTracks = async (_id, ids) => {
@@ -234,7 +271,7 @@ describe("never adds the same song twice", () => {
     await db.update(schema.trackMappings).set({ providerTrackId: "amOther" }).where(eq(schema.trackMappings.providerTrackId, "am1"));
     await db.update(schema.playlistPlacements).set({ updatedAt: new Date(0) });
     await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
-    expect(sent).toEqual(["am1", "am1"]);
+    expect(sent).toEqual(["am1"]);
   });
 
   it("remembers songs read from a playlist even if the run stops before adding", async () => {
@@ -273,12 +310,12 @@ describe("never adds the same song twice", () => {
       id: crypto.randomUUID(),
       canonicalTrackId: row.id,
       provider: "apple",
-      providerTrackId: "am5",
+      providerTrackId: "5005",
       matchMethod: "isrc",
       confidence: 100,
     });
     await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
-    expect(apple.addedCalls.flatMap((c) => c.trackIds)).toEqual(["am5"]);
+    expect(apple.addedCalls.flatMap((c) => c.trackIds)).toEqual(["5005"]);
   });
 
   it("disconnecting a service pauses the playlists that use it", async () => {
@@ -398,4 +435,93 @@ describe("overlap protection", () => {
     const outcome = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
     expect(outcome.status).not.toBe("skipped");
   });
+});
+
+it("reuses old meta keys and placements across groups, changed IDs and incomplete reads", async () => {
+  const { db, userId, canonicalId, spotify, apple, amRow } = await setupPair();
+  const other = await seedCanonicalGroup(db, userId, []);
+  const old = [
+    { id: "old1", displayTitle: "Sa'yo", displayArtist: "Daft Punk", dedupeKey: "meta:sa yo|da" },
+    { id: "old2", displayTitle: "Señorita", displayArtist: "With Confidence", dedupeKey: "meta:señorita|" },
+  ];
+  for (const [i, row] of old.entries()) {
+    await db.insert(schema.canonicalTracks).values({ ...row, userId, durationMs: 200000 });
+    await db.insert(schema.canonicalPlaylistTracks).values({
+      canonicalTrackId: row.id, canonicalPlaylistId: i ? other : canonicalId, firstSeenProvider: "apple", position: 1,
+    });
+    await db.insert(schema.playlistPlacements).values({
+      canonicalTrackId: row.id, providerPlaylistId: amRow, status: "placed",
+    });
+  }
+  const items = [
+    track({ providerTrackId: "a", title: "Sayo", artist: "Daft Punk" }),
+    track({ providerTrackId: "b", title: "Senorita", artist: "With Confidence" }),
+  ];
+  spotify.playlists.get("sp-pl-1")!.items = items;
+  apple.catalog = items.map((item, i) => ({ ...item, providerTrackId: String(10 + i) }));
+  apple.playlists.get("am-pl-1")!.items = [];
+  for (const read of [[], [{ ...items[0], providerTrackId: "i.other" }]]) {
+    apple.playlists.get("am-pl-1")!.items = read;
+    const result = await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(result).toMatchObject({ status: "success", spotifyAddedCount: 0, appleAddedCount: 0 });
+    expect(await db.select().from(schema.canonicalTracks)).toHaveLength(2);
+    expect(await db.select().from(schema.canonicalPlaylistTracks)
+      .where(eq(schema.canonicalPlaylistTracks.canonicalPlaylistId, canonicalId))).toHaveLength(2);
+  }
+  expect([...spotify.addedCalls, ...apple.addedCalls]).toEqual([]);
+});
+
+it("stores explicit and supplies it to later catalog lookups", async () => {
+  const { db, userId, canonicalId, spotify, apple } = await setupPair();
+  spotify.playlists.get("sp-pl-1")!.items[0].explicit = true;
+  const resolve = vi.spyOn(apple, "resolveTrack");
+  await syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db);
+  expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ explicitHint: true }));
+  const [row] = await db.select().from(schema.canonicalTracks).where(eq(schema.canonicalTracks.displayTitle, "Song One"));
+  expect(row.explicit).toBe(true);
+});
+
+it("releases Apple auth denials without rejecting songs", async () => {
+  const { db, userId, canonicalId, spotify, apple } = await setupPair();
+  vi.spyOn(apple, "addTracks").mockRejectedValueOnce(new ServiceError("apple", "POST", 403, "reconnect"));
+  const run = () => syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db);
+  expect(await run()).toMatchObject({ status: "partial", unmatchedCount: 0 });
+  expect(await run()).toMatchObject({ appleAddedCount: 1 });
+});
+
+it("skips a paused provider, records the reason and lets the other service work", async () => {
+  const { db, userId, canonicalId, spotify, apple } = await setupPair();
+  const read = vi.spyOn(spotify, "getPlaylistItems");
+  await db.insert(schema.providerLimits).values({
+    provider: "spotify", reason: "QUOTA_EXCEEDED", retryAt: new Date(Date.now() + 60000),
+  });
+  const result = await syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db);
+  expect(result.ingestedCount).toBe(1);
+  expect(read).not.toHaveBeenCalled();
+  expect((await db.select().from(schema.syncRuns))[0].errorSummary).toContain("QUOTA_EXCEEDED");
+});
+
+it("closes a crashed run and never saves arbitrary error text", async () => {
+  const { db, userId, canonicalId, spotify, apple } = await setupPair();
+  await db.update(schema.canonicalPlaylists).set({ lastSyncStartedAt: new Date(0), lastSyncStatus: "running" });
+  await db.insert(schema.syncRuns).values({
+    id: "crashed", canonicalPlaylistId: canonicalId, trigger: "cron", status: "running", startedAt: new Date(0),
+  });
+  vi.spyOn(spotify, "getPlaylistItems").mockRejectedValueOnce(new Error("https://private.test?q=Song secret response"));
+  const result = await syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db);
+  expect(result.errorSummary).toBe("spotify fetch failed: request_failed");
+  const [crash] = await db.select().from(schema.syncRuns).where(eq(schema.syncRuns.id, "crashed"));
+  expect(crash).toMatchObject({ status: "error", completedAt: expect.any(Date) });
+});
+
+it("does not assign a studio recording to a radio edit under a colliding legacy key", async () => {
+  const { db, userId, canonicalId, spotify, apple } = await setupPair();
+  await db.insert(schema.canonicalTracks).values({
+    id: "edit", userId, displayTitle: "Night - Radio Edit", displayArtist: "North", dedupeKey: "meta:night|north",
+  });
+  spotify.playlists.get("sp-pl-1")!.items = [track({ providerTrackId: "studio", title: "Night", artist: "North" })];
+  apple.playlists.get("am-pl-1")!.items = [];
+  const result = await syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db);
+  expect(result).toMatchObject({ ingestedCount: 0, unmatchedCount: 1, appleAddedCount: 0 });
+  expect(await db.select().from(schema.trackMappings)).toHaveLength(0);
 });

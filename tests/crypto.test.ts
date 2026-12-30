@@ -21,10 +21,10 @@ describe("token encryption at rest", () => {
     expect(() => decryptSecret(parts.join("."))).toThrow();
   });
 
-  it("hashes and verifies passwords without storing them", () => {
-    const hash = hashPassword("correct horse battery");
+  it("hashes and verifies passwords without storing them", async () => {
+    const hash = await hashPassword("correct horse battery");
     expect(hash).not.toContain("correct horse battery");
-    expect(verifyPassword("correct horse battery", hash)).toBe(true);
-    expect(verifyPassword("wrong password", hash)).toBe(false);
+    expect(await verifyPassword("correct horse battery", hash)).toBe(true);
+    expect(await verifyPassword("wrong password", hash)).toBe(false);
   });
 });

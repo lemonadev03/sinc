@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { config } from "@/lib/config";
-import { log } from "@/lib/log";
+import { log, reportSync } from "@/lib/log";
 import { syncAllEnabled } from "@/lib/sync/engine";
 import { getAdaptersForUser } from "@/lib/providers";
 
@@ -15,9 +15,15 @@ async function runCron(req: NextRequest): Promise<NextResponse> {
     log.warn("cron invoked without CRON_SECRET in dev — allowing");
   }
 
-  const { attempted, results } = await syncAllEnabled(undefined, (userId) => getAdaptersForUser(userId));
-  void results;
-  return NextResponse.json({ ok: true, attempted });
+  const startedAt = Date.now();
+  try {
+    const run = await syncAllEnabled(undefined, (userId) => getAdaptersForUser(userId));
+    const report = reportSync(run, startedAt);
+    return NextResponse.json(report, { status: report.ok ? 200 : 500 });
+  } catch (err) {
+    log.error("sync run crashed", { err });
+    return NextResponse.json({ ok: false }, { status: 500 });
+  }
 }
 
 export async function GET(req: NextRequest) {

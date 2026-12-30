@@ -1,83 +1,109 @@
-import { ProviderRateLimitError } from "./types";
+import { eq, sql } from "drizzle-orm";
+import { getDb, type AppDb } from "@/db";
+import { providerLimits } from "@/db/schema";
+import { ProviderRateLimitError, type Provider } from "./types";
 
-const MAX_RETRIES = 3;
 const REQUEST_TIMEOUT_MS = 30_000;
-/** Stops a paging loop that never ends; Apple playlists hold up to 100,000 songs. */
-export const MAX_PLAYLIST_ITEMS = 100_000;
+const MAX_PLAYLIST_ITEMS = 100_000;
+
+function operationFor(url: string, init: RequestInit) {
+  return url === "https://accounts.spotify.com/api/token" ? "token" : init.method ?? "GET";
+}
+
+export class ServiceError extends Error {
+  constructor(provider: Provider, public operation: string, public status: number, public reason = "request_failed") {
+    super(`[${provider}] ${operation} ${status} ${reason}`);
+  }
+}
+
+export async function checkLimit(db: AppDb, provider: Provider) {
+  const [limit] = await db.select().from(providerLimits).where(eq(providerLimits.provider, provider));
+  if (limit && limit.retryAt.getTime() > Date.now()) {
+    throw new ProviderRateLimitError(provider, limit.retryAt.getTime() - Date.now(), limit.reason === "QUOTA_EXCEEDED");
+  }
+}
 
 export async function providerFetch(
-  provider: "spotify" | "apple",
+  provider: Provider,
   url: string,
-  init: RequestInit & { providerHeaders?: Record<string, string> } = {}
+  init: RequestInit = {},
+  transaction?: AppDb
 ): Promise<Response> {
-  let attempt = 0;
-  // A 5xx on a write is ambiguous: the provider may have applied it before
-  // failing. Repeating the request can add the same songs again, so only reads
-  // are retried. A 429 was never processed and is safe to retry for both.
-  const isRead = (init.method ?? "GET").toUpperCase() === "GET";
-  // exponential backoff; 429 honors Retry-After
-  for (;;) {
-    const res = await fetch(url, {
-      ...init,
-      headers: { "Content-Type": "application/json", ...(init.providerHeaders ?? init.headers) },
-      cache: "no-store",
-      signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    if (res.status === 429 && attempt < MAX_RETRIES) {
-      const retryAfter = Number(res.headers.get("retry-after") ?? "2");
-      const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 2 ** attempt * 1000;
-      await sleep(Math.min(delayMs, 30_000));
-      attempt += 1;
+  const operation = operationFor(url, init);
+  const db = transaction ?? (process.env.DATABASE_URL || globalThis.__playlistSyncDb ? await getDb() : undefined);
+  for (let attempt = 0; ; attempt++) {
+    if (db) await checkLimit(db, provider);
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        ...init,
+        headers: { "Content-Type": "application/json", ...init.headers },
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch {
+      throw new ServiceError(provider, operation, 0, "network_error");
+    }
+    if (res.ok) return res;
+    const body = await res.json().catch(() => null);
+    const quota = body?.error?.reason === "QUOTA_EXCEEDED" || body?.reason === "QUOTA_EXCEEDED";
+    const retry = res.headers.get("retry-after");
+    const delay = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry ?? "") - Date.now();
+    if (quota || res.status === 429 || delay > 30_000) {
+      const retryAfterMs = delay > 0 ? delay : quota ? 86_400_000 : 5000;
+
+      if (db) {
+        const retryAt = new Date(Date.now() + retryAfterMs);
+        const reason = quota ? "QUOTA_EXCEEDED" : "rate_limited";
+        await db.insert(providerLimits).values({ provider, retryAt, reason }).onConflictDoUpdate({
+          target: providerLimits.provider,
+          set: { retryAt, reason },
+          setWhere: sql`${providerLimits.retryAt} < excluded.retry_at`,
+        });
+      }
+      // A server error may follow an applied write, even with Retry-After.
+      if (res.status >= 500) throw new ServiceError(provider, operation, res.status, "service_unavailable");
+      throw new ProviderRateLimitError(provider, retryAfterMs, quota);
+    }
+    if (res.status >= 500 && operation === "GET" && attempt < 3) {
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
       continue;
     }
-    if (res.status >= 500 && isRead && attempt < MAX_RETRIES) {
-      await sleep(2 ** attempt * 500);
-      attempt += 1;
-      continue;
+    const reason = operation === "token" && res.status === 400 && body?.error === "invalid_grant"
+      ? "invalid_grant"
+      : body?.error === "invalid_client" ? "invalid_client" : "request_failed";
+    if (provider === "apple" && res.status === 404) {
+      throw new ServiceError(provider, operation, 404, body?.errors?.[0]?.code === "40403" ? "empty" : "playlist missing");
     }
-    return res;
+    throw new ServiceError(provider, operation, res.status, reason);
   }
 }
 
 export async function providerFetchJson<T>(
-  provider: "spotify" | "apple",
+  provider: Provider,
   url: string,
-  init: RequestInit & { providerHeaders?: Record<string, string> } = {}
+  init: RequestInit = {},
+  transaction?: AppDb
 ): Promise<T> {
-  const res = await providerFetch(provider, url, init);
-  if (res.status === 429) {
-    const retryAfter = Number(res.headers.get("retry-after") ?? "5");
-    throw new ProviderRateLimitError(provider, (Number.isFinite(retryAfter) ? retryAfter : 5) * 1000);
-  }
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    const err = new Error(`[${provider}] ${init.method ?? "GET"} ${url} -> ${res.status} ${body.slice(0, 300)}`);
-    (err as Error & { status?: number }).status = res.status;
-    throw err;
-  }
+  const res = await providerFetch(provider, url, init, transaction);
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
-}
-
-export function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-/**
- * Offset-based pagination shared by both providers: keep fetching pages of
- * `pageSize` until a short/empty page arrives. Circuit-breaker at 10k items.
- */
-export async function paginate<T>(
-  fetchPage: (offset: number) => Promise<T[]>,
-  pageSize: number
-): Promise<T[]> {
-  const out: T[] = [];
-  let offset = 0;
-  for (;;) {
-    const items = await fetchPage(offset);
-    out.push(...items);
-    if (items.length < pageSize || out.length > 10_000) break;
-    offset += pageSize;
+  try {
+    return await res.json() as T;
+  } catch {
+    throw new ServiceError(provider, operationFor(url, init), res.status, "invalid_response");
   }
-  return out;
+}
+
+export function pages(provider: Provider, initial: string) {
+  const seen = new Set<string>();
+  const origin = new URL(initial).origin;
+  return (next: string, received: number) => {
+    const url = new URL(next, initial);
+    if (url.origin !== origin || seen.has(url.href) || received > MAX_PLAYLIST_ITEMS || seen.size >= MAX_PLAYLIST_ITEMS) {
+      throw new ServiceError(provider, "GET", 0, "invalid_page");
+    }
+    seen.add(url.href);
+    return url.href;
+  };
 }
