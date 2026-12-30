@@ -55,6 +55,14 @@ export interface MusicProviderAdapter {
   searchTracks?(term: string, limit?: number): Promise<ProviderTrack[]>;
 }
 
+/** The provider returned fewer (or more) items than it says the playlist holds. */
+export class IncompletePlaylistError extends Error {
+  constructor(provider: Provider, received: number, expected: number) {
+    super(`[${provider}] incomplete playlist: received ${received} of ${expected} songs`);
+    this.name = "IncompletePlaylistError";
+  }
+}
+
 export class ProviderAuthError extends Error {
   constructor(provider: Provider, message: string) {
     super(`[${provider}] ${message}`);

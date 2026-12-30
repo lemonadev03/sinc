@@ -7,7 +7,7 @@ import { getDb } from "@/db";
 import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists } from "@/db/schema";
 import { deleteUser, requireUser, signIn, signUp, destroySession } from "@/lib/auth";
 import { getAdaptersForUser } from "@/lib/providers";
-import { createSyncGroup, createSyncGroupWithMirror, refreshProviderPlaylists } from "@/lib/sync/groups";
+import { createSyncGroup, createSyncGroupWithMirror, disconnectProvider, refreshProviderPlaylists } from "@/lib/sync/groups";
 import { syncCanonicalPlaylist } from "@/lib/sync/engine";
 
 export type ActionState = { error?: string; ok?: boolean; message?: string };
@@ -98,22 +98,7 @@ export async function disconnectProviderAction(formData: FormData): Promise<void
   const provider = String(formData.get("provider") ?? "");
   if (provider !== "spotify" && provider !== "apple") return;
   const db = await getDb();
-  await db
-    .delete(musicConnections)
-    .where(and(eq(musicConnections.userId, user.id), eq(musicConnections.provider, provider)));
-  // stop syncs that relied on this provider: disable canonical playlists now missing an adapter side
-  const links = await db
-    .select({ canonicalPlaylistId: playlistLinks.canonicalPlaylistId, provider: providerPlaylists.provider })
-    .from(playlistLinks)
-    .innerJoin(providerPlaylists, eq(providerPlaylists.id, playlistLinks.providerPlaylistId))
-    .where(eq(providerPlaylists.provider, provider));
-  const affected = links.map((l) => l.canonicalPlaylistId);
-  for (const canonicalId of affected) {
-    await db
-      .update(canonicalPlaylists)
-      .set({ syncEnabled: false })
-      .where(and(eq(canonicalPlaylists.id, canonicalId), eq(canonicalPlaylists.userId, user.id)));
-  }
+  await disconnectProvider(db, user.id, provider);
   revalidatePath("/settings/connections");
   revalidatePath("/dashboard");
 }

@@ -11,15 +11,18 @@ declare global {
   var __playlistSyncDb: DbHandle | undefined;
 }
 
+/** An open connection keeps the web service awake on Railway, so idle ones are closed. */
+const IDLE_TIMEOUT_SECONDS = 20;
+
 function connect(url: string): DbHandle {
-  const client = postgres(url, { max: 10, prepare: false });
+  const client = postgres(url, { max: 10, prepare: false, idle_timeout: IDLE_TIMEOUT_SECONDS });
   const db = drizzle(client, { schema });
   return { db, client };
 }
 
 async function runMigrations(url: string): Promise<void> {
   // single connection + advisory lock so concurrent bootstraps don't race
-  const lockClient = postgres(url, { max: 1 });
+  const lockClient = postgres(url, { max: 1, onnotice: () => {} });
   try {
     await lockClient`SELECT pg_advisory_lock(918273645)`;
     const lockDb = drizzle(lockClient, { schema });
@@ -56,6 +59,12 @@ export async function getDb() {
     globalThis.__playlistSyncDb = handle;
   }
   return globalThis.__playlistSyncDb.db;
+}
+
+/** Closes the app's connections so a one-shot process can exit. */
+export async function closeDb(): Promise<void> {
+  await globalThis.__playlistSyncDb?.client.end({ timeout: 5 });
+  globalThis.__playlistSyncDb = undefined;
 }
 
 export type AppDb = DbHandle["db"];

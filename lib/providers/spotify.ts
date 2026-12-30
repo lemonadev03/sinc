@@ -1,5 +1,6 @@
-import { providerFetchJson } from "./http";
+import { MAX_PLAYLIST_ITEMS, providerFetchJson } from "./http";
 import {
+  IncompletePlaylistError,
   type CreatePlaylistInput,
   type MusicProviderAdapter,
   type ProviderPlaylist,
@@ -150,10 +151,14 @@ export class SpotifyAdapter implements MusicProviderAdapter {
   async getPlaylistItems(playlistId: string): Promise<ProviderTrack[]> {
     const out: ProviderTrack[] = [];
     let offset = 0;
+    let received = 0;
+    let expected: number | null = null;
     for (;;) {
-      const page = await this.api<{ items: SpPlaylistItemEntry[] }>(
+      const page = await this.api<{ items: SpPlaylistItemEntry[]; total?: number }>(
         `/playlists/${encodeURIComponent(playlistId)}/items?limit=100&offset=${offset}`
       );
+      received += (page.items ?? []).length;
+      expected = page.total ?? expected;
       for (const entry of page.items ?? []) {
         const track = entry.item ?? entry.track; // `item` is current; `track` deprecated
         if (!track || track.type !== "track" || !track.id) continue; // episodes, removed tracks
@@ -170,8 +175,12 @@ export class SpotifyAdapter implements MusicProviderAdapter {
           inCatalog: !track.is_local,
         });
       }
-      if ((page.items ?? []).length < 100 || out.length > 10_000) break;
+      if ((page.items ?? []).length < 100 || received > MAX_PLAYLIST_ITEMS) break;
       offset += 100;
+    }
+    // Acting on a partial read would re-add every song it left out.
+    if (expected !== null && received !== expected) {
+      throw new IncompletePlaylistError("spotify", received, expected);
     }
     return out;
   }

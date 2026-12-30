@@ -123,6 +123,29 @@ describe("AppleMusicAdapter (real adapter, stubbed HTTP)", () => {
     expect(items[1].providerTrackId).toBe("i.lib2");
   });
 
+  it("uses the catalog ID in playParams when the catalog relationship is missing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({
+      data: [{ id: "i.lib1", type: "library-songs", attributes: { name: "Song", artistName: "Act", playParams: { id: "i.lib1", catalogId: "cat1" } } }],
+      meta: { total: 1 },
+    })));
+    const adapter = new AppleMusicAdapter(devToken, async () => "mut", "us");
+    expect(await adapter.getPlaylistItems("pl9")).toMatchObject([{ providerTrackId: "cat1", inCatalog: true }]);
+  });
+
+  it("rejects a read that is shorter than the total Apple reports", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ data: [{ id: "i.1", type: "library-songs", attributes: { name: "Song" } }], meta: { total: 344 } })));
+    const adapter = new AppleMusicAdapter(devToken, async () => "mut", "us");
+    await expect(adapter.getPlaylistItems("pl9")).rejects.toThrow("received 1 of 344");
+  });
+
+  it("sends a failed add only once", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ errors: [{ status: "500", detail: "Unable to update tracks" }] }, 500));
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new AppleMusicAdapter(devToken, async () => "mut", "us");
+    await expect(adapter.addTracks("pl9", ["1", "2"])).rejects.toThrow("500");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("resolveTrack prefers catalog ISRC lookup", async () => {
     vi.stubGlobal(
       "fetch",
