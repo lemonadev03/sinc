@@ -177,6 +177,31 @@ export const trackMappings = pgTable(
   ]
 );
 
+/**
+ * One row per song per provider playlist: seen there, or sent there by sinc.
+ * A song with a row is never sent again on the strength of a read alone,
+ * because providers sometimes return playlists with songs left out.
+ */
+export const playlistPlacements = pgTable(
+  "playlist_placements",
+  {
+    providerPlaylistId: text("provider_playlist_id")
+      .notNull()
+      .references(() => providerPlaylists.id, { onDelete: "cascade" }),
+    canonicalTrackId: text("canonical_track_id")
+      .notNull()
+      .references(() => canonicalTracks.id, { onDelete: "cascade" }),
+    // sending: the add was started and its result is unknown | placed: seen there, or the add succeeded
+    status: text("status").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.providerPlaylistId, t.canonicalTrackId] }),
+    index("playlist_placements_track_idx").on(t.canonicalTrackId),
+  ]
+);
+
 export const syncRuns = pgTable(
   "sync_runs",
   {

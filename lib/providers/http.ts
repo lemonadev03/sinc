@@ -2,6 +2,8 @@ import { ProviderRateLimitError } from "./types";
 
 const MAX_RETRIES = 3;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Stops a paging loop that never ends; Apple playlists hold up to 100,000 songs. */
+export const MAX_PLAYLIST_ITEMS = 100_000;
 
 export async function providerFetch(
   provider: "spotify" | "apple",

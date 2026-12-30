@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lt, ne, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, like, lt, ne, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import type { AppDb } from "@/db";
 import {
@@ -6,13 +6,14 @@ import {
   canonicalPlaylists,
   canonicalTracks,
   playlistLinks,
+  playlistPlacements,
   providerPlaylists,
   syncRuns,
   trackMappings,
   unmatchedTracks,
 } from "@/db/schema";
 import { log } from "../log";
-import type { MusicProviderAdapter, Provider, ProviderTrack } from "../providers/types";
+import { ProviderRateLimitError, type MusicProviderAdapter, type Provider, type ProviderTrack } from "../providers/types";
 import { ingestProviderTrack, upsertTrackMapping } from "./tracks";
 import { SongIndex } from "../normalize";
 import { getAdaptersForUser } from "../providers";
@@ -20,10 +21,11 @@ import { propagateFollow } from "../sharing";
 
 const STALE_RUNNING_MS = 15 * 60 * 1000;
 const ADD_BATCH_SIZE = 100;
-/** One-at-a-time adds per run, used after a batch was rejected. */
-const MAX_SINGLE_ADDS = 25;
-const REFUSED_RETRY_MS = 6 * 60 * 60 * 1000;
-const REFUSED_REASON = "refused the song";
+/** An add with an unknown result is tried again on its own after 30 min, 2 h, 8 h and 32 h, then never. */
+const MAX_ADD_ATTEMPTS = 5;
+const FIRST_RETRY_MS = 30 * 60 * 1000;
+/** How long a song with no catalog match waits before scheduled runs look it up again. */
+const LOOKUP_RETRY_MS = 6 * 60 * 60 * 1000;
 
 export type SyncTrigger = "cron" | "manual" | "onboarding";
 
@@ -60,15 +62,16 @@ export async function releaseActiveRuns(reason: string): Promise<void> {
 }
 
 /**
- * Atomically claim a playlist for sync. Returns false when another run is
+ * Atomically claim a playlist for sync. Returns the claim time, or null when another run is
  * already in flight (or a recent claim hasn't gone stale), preventing
  * overlapping syncs from double-adding tracks.
  */
-async function claim(db: AppDb, canonicalPlaylistId: string): Promise<boolean> {
-  const staleBefore = new Date(Date.now() - STALE_RUNNING_MS);
+async function claim(db: AppDb, canonicalPlaylistId: string): Promise<Date | null> {
+  const startedAt = new Date();
+  const staleBefore = new Date(startedAt.getTime() - STALE_RUNNING_MS);
   const claimed = await db
     .update(canonicalPlaylists)
-    .set({ lastSyncStatus: "running", lastSyncStartedAt: new Date() })
+    .set({ lastSyncStatus: "running", lastSyncStartedAt: startedAt })
     .where(
       and(
         eq(canonicalPlaylists.id, canonicalPlaylistId),
@@ -81,7 +84,7 @@ async function claim(db: AppDb, canonicalPlaylistId: string): Promise<boolean> {
       )
     )
     .returning({ id: canonicalPlaylists.id });
-  return claimed.length > 0;
+  return claimed.length > 0 ? startedAt : null;
 }
 
 /** Canonical songs of a playlist, in order. */
@@ -101,49 +104,137 @@ function loadCanonicalRows(db: AppDb, canonicalPlaylistId: string) {
     .orderBy(canonicalPlaylistTracks.position);
 }
 
-/** Provider track IDs by canonical track, leaving out IDs that can't be added to a playlist. */
+/** Provider track IDs by canonical track. */
 async function loadMappings(db: AppDb, provider: Provider, canonicalTrackIds: string[]): Promise<Map<string, string>> {
   if (canonicalTrackIds.length === 0) return new Map();
   const mappings = await db
     .select({ canonicalTrackId: trackMappings.canonicalTrackId, providerTrackId: trackMappings.providerTrackId })
     .from(trackMappings)
     .where(and(eq(trackMappings.provider, provider), inArray(trackMappings.canonicalTrackId, canonicalTrackIds)));
-  return new Map(
-    mappings
-      .filter((m) => !isAppleLibraryId(provider, m.providerTrackId))
-      .map((m) => [m.canonicalTrackId, m.providerTrackId])
-  );
+  return new Map(mappings.map((m) => [m.canonicalTrackId, m.providerTrackId]));
 }
 
-/** "i.…" IDs name a copy in one person's library, not a song in the catalog. */
+/** "i.…" IDs name a copy in one person's library. They prove presence but can't be added. */
 function isAppleLibraryId(provider: Provider, providerTrackId: string): boolean {
   return provider === "apple" && providerTrackId.startsWith("i.");
 }
 
+async function loadPlacements(db: AppDb, providerPlaylistRowId: string) {
+  const rows = await db
+    .select()
+    .from(playlistPlacements)
+    .where(eq(playlistPlacements.providerPlaylistId, providerPlaylistRowId));
+  return new Map(rows.map((r) => [r.canonicalTrackId, r]));
+}
+
+/** Record songs as being in the playlist, and close their open "unmatched" entries. */
+async function markPlaced(
+  db: AppDb,
+  link: { canonicalPlaylistId: string; providerPlaylistRowId: string; provider: Provider },
+  canonicalTrackIds: string[]
+): Promise<void> {
+  const updatedAt = new Date();
+  for (let i = 0; i < canonicalTrackIds.length; i += 1000) {
+    const ids = canonicalTrackIds.slice(i, i + 1000);
+    await db
+      .insert(playlistPlacements)
+      .values(
+        ids.map((canonicalTrackId) => ({
+          providerPlaylistId: link.providerPlaylistRowId,
+          canonicalTrackId,
+          status: "placed",
+          updatedAt,
+        }))
+      )
+      .onConflictDoUpdate({
+        target: [playlistPlacements.providerPlaylistId, playlistPlacements.canonicalTrackId],
+        set: { status: "placed", updatedAt },
+      });
+    await db
+      .update(unmatchedTracks)
+      .set({ status: "resolved" })
+      .where(
+        and(
+          eq(unmatchedTracks.canonicalPlaylistId, link.canonicalPlaylistId),
+          eq(unmatchedTracks.status, "open"),
+          inArray(unmatchedTracks.canonicalTrackId, ids),
+          like(unmatchedTracks.reason, `%${link.provider}%`)
+        )
+      );
+  }
+}
+
 /**
- * Apple sometimes answers with an empty or shortened playlist and no error.
- * When the playlist shrank and many songs we know were there are gone, the read
- * is not trusted enough to put them all back.
+ * Reserve songs before sending them. Only reserved songs may be sent, so two
+ * overlapping runs can't both send one, and a run that dies halfway leaves a trace.
  */
-function looksIncomplete(read: { count: number; lastCount: number; known: number; missing: number }): boolean {
-  if (read.missing === 0 || read.count >= read.lastCount) return false;
-  if (read.count === 0) return true;
-  return read.missing > Math.max(5, read.known * 0.1);
+async function reserve(
+  db: AppDb,
+  providerPlaylistRowId: string,
+  rows: { canonicalTrackId: string; attempts: number }[]
+): Promise<Set<string>> {
+  const updatedAt = new Date();
+  const reserved = new Set<string>();
+  const first = rows.filter((r) => r.attempts === 0);
+  if (first.length > 0) {
+    const inserted = await db
+      .insert(playlistPlacements)
+      .values(
+        first.map((r) => ({
+          providerPlaylistId: providerPlaylistRowId,
+          canonicalTrackId: r.canonicalTrackId,
+          status: "sending",
+          attempts: 1,
+          updatedAt,
+        }))
+      )
+      .onConflictDoNothing()
+      .returning({ id: playlistPlacements.canonicalTrackId });
+    for (const r of inserted) reserved.add(r.id);
+  }
+  for (const r of rows.filter((row) => row.attempts > 0)) {
+    const updated = await db
+      .update(playlistPlacements)
+      .set({ attempts: r.attempts + 1, updatedAt })
+      .where(
+        and(
+          eq(playlistPlacements.providerPlaylistId, providerPlaylistRowId),
+          eq(playlistPlacements.canonicalTrackId, r.canonicalTrackId),
+          eq(playlistPlacements.status, "sending"),
+          eq(playlistPlacements.attempts, r.attempts)
+        )
+      )
+      .returning({ id: playlistPlacements.canonicalTrackId });
+    if (updated.length > 0) reserved.add(r.canonicalTrackId);
+  }
+  return reserved;
 }
 
-/** The last finished run could not add a batch, so one song in it may be the problem. */
-async function lastAddFailed(db: AppDb, canonicalPlaylistId: string, provider: Provider): Promise<boolean> {
-  const [last] = await db
-    .select({ errorSummary: syncRuns.errorSummary })
-    .from(syncRuns)
-    .where(and(eq(syncRuns.canonicalPlaylistId, canonicalPlaylistId), ne(syncRuns.status, "running")))
-    .orderBy(desc(syncRuns.startedAt))
-    .limit(1);
-  return last?.errorSummary?.includes(`${provider} add failed`) ?? false;
+/** Give back reservations for adds that certainly didn't happen. */
+async function releaseReservations(
+  db: AppDb,
+  providerPlaylistRowId: string,
+  rows: { canonicalTrackId: string; attempts: number }[]
+): Promise<void> {
+  for (const r of rows) {
+    const where = and(
+      eq(playlistPlacements.providerPlaylistId, providerPlaylistRowId),
+      eq(playlistPlacements.canonicalTrackId, r.canonicalTrackId),
+      eq(playlistPlacements.status, "sending"),
+      eq(playlistPlacements.attempts, r.attempts + 1)
+    );
+    if (r.attempts === 0) await db.delete(playlistPlacements).where(where);
+    else await db.update(playlistPlacements).set({ attempts: r.attempts }).where(where);
+  }
 }
 
-/** Songs this provider refused recently; they are tried again after a few hours. */
-async function recentlyRefused(db: AppDb, canonicalPlaylistId: string, provider: Provider): Promise<Set<string>> {
+/** Rate-limited requests are turned away before the provider does anything with them. */
+function wasNotProcessed(err: unknown): boolean {
+  return err instanceof ProviderRateLimitError;
+}
+
+/** Songs with no catalog match that were looked up recently. */
+async function recentlyLookedUp(db: AppDb, canonicalPlaylistId: string, provider: Provider): Promise<Set<string>> {
   const rows = await db
     .select({ canonicalTrackId: unmatchedTracks.canonicalTrackId })
     .from(unmatchedTracks)
@@ -151,8 +242,8 @@ async function recentlyRefused(db: AppDb, canonicalPlaylistId: string, provider:
       and(
         eq(unmatchedTracks.canonicalPlaylistId, canonicalPlaylistId),
         eq(unmatchedTracks.status, "open"),
-        eq(unmatchedTracks.reason, `${provider} ${REFUSED_REASON}`),
-        gt(unmatchedTracks.lastAttemptAt, new Date(Date.now() - REFUSED_RETRY_MS))
+        like(unmatchedTracks.reason, `no match on ${provider}%`),
+        gt(unmatchedTracks.lastAttemptAt, new Date(Date.now() - LOOKUP_RETRY_MS))
       )
     );
   return new Set(rows.flatMap((r) => (r.canonicalTrackId ? [r.canonicalTrackId] : [])));
@@ -162,7 +253,8 @@ async function recentlyRefused(db: AppDb, canonicalPlaylistId: string, provider:
  * Additive bidirectional sync for one canonical playlist:
  *  1. ingest external items not yet in canonical (append, preserve order)
  *  2. per linked provider playlist, append canonical tracks it is missing
- * Never deletes, never reorders. One provider's failure doesn't block the other.
+ * Never deletes, never reorders, and never sends a song to a playlist it was
+ * already seen in or sent to (see playlist_placements). One provider's failure doesn't block the other.
  */
 export async function syncCanonicalPlaylist(
   userId: string,
@@ -199,7 +291,6 @@ export async function syncCanonicalPlaylist(
         providerPlaylistId: providerPlaylists.providerPlaylistId,
         ppRowId: providerPlaylists.id,
         editable: providerPlaylists.editable,
-        lastCount: providerPlaylists.trackCount,
       })
       .from(playlistLinks)
       .innerJoin(providerPlaylists, eq(providerPlaylists.id, playlistLinks.providerPlaylistId))
@@ -238,7 +329,9 @@ export async function syncCanonicalPlaylist(
           if (mappedIds.has(item.providerTrackId)) continue;
           const known = knownSongs.find(item);
           if (known) {
-            if (!mappings.has(known.canonicalTrackId) && !isAppleLibraryId(provider, item.providerTrackId)) {
+            const mappedId = mappings.get(known.canonicalTrackId);
+            const better = !mappedId || (isAppleLibraryId(provider, mappedId) && !isAppleLibraryId(provider, item.providerTrackId));
+            if (better) {
               await upsertTrackMapping(db, known.canonicalTrackId, provider, item.providerTrackId, item.providerUri, "existing", 100);
               mappings.set(known.canonicalTrackId, item.providerTrackId);
               mappedIds.add(item.providerTrackId);
@@ -292,103 +385,120 @@ export async function syncCanonicalPlaylist(
       );
 
       // A song is present if its mapped ID is in the playlist, or if any entry is
-      // the same song under another ID. This keeps re-runs from adding it again.
-      const missing = canonicalRows.filter((row) => {
+      // the same song under another ID.
+      const placements = await loadPlacements(db, link.ppRowId);
+      const target = { canonicalPlaylistId, providerPlaylistRowId: link.ppRowId, provider };
+      const present: string[] = [];
+      const missing: typeof canonicalRows = [];
+      for (const row of canonicalRows) {
         const mappedId = mappings.get(row.canonicalTrackId);
-        return !(mappedId && currentIds.has(mappedId)) && !currentSongs.find(row);
-      });
-      const missingKnown = missing.filter((row) => mappings.has(row.canonicalTrackId));
-      const incomplete = looksIncomplete({
-        count: items.length,
-        lastCount: link.lastCount,
-        known: mappings.size,
-        missing: missingKnown.length,
-      });
-      if (incomplete) {
-        // Keep the last good count so the next short read is caught too.
-        errors.push(
-          `${provider} returned ${items.length} songs where the last sync saw ${link.lastCount}; ${missingKnown.length} songs were not added again`
-        );
-      } else {
-        await saveCount(items.length);
+        if ((mappedId && currentIds.has(mappedId)) || currentSongs.find(row)) present.push(row.canonicalTrackId);
+        else missing.push(row);
       }
+      await markPlaced(
+        db,
+        target,
+        present.filter((id) => placements.get(id)?.status !== "placed")
+      );
+      await saveCount(items.length);
 
-      const refused = await recentlyRefused(db, canonicalPlaylistId, provider);
-      const toAdd = new Map<string, (typeof canonicalRows)[number]>();
+      const lookedUp = trigger === "cron" ? await recentlyLookedUp(db, canonicalPlaylistId, provider) : new Set<string>();
+      type Candidate = { providerTrackId: string; canonicalTrackId: string; attempts: number; firstSeenProvider: string };
+      const toAdd = new Map<string, Candidate>();
+      const toRetry: Candidate[] = [];
       for (const row of missing) {
-        if (refused.has(row.canonicalTrackId)) continue;
-        const mappedId = mappings.get(row.canonicalTrackId);
-        if (mappedId) {
-          if (!incomplete) toAdd.set(mappedId, row);
-          continue;
+        const placement = placements.get(row.canonicalTrackId);
+        // It was there before: either this read left it out, or it was removed on purpose.
+        if (placement?.status === "placed") continue;
+        const attempts = placement?.attempts ?? 0;
+        if (placement) {
+          const waitMs = FIRST_RETRY_MS * 4 ** (attempts - 1);
+          if (attempts >= MAX_ADD_ATTEMPTS || Date.now() - placement.updatedAt.getTime() < waitMs) continue;
         }
-        // resolve against the provider catalog
-        let resolution;
-        try {
-          resolution = await adapter.resolveTrack(row);
-        } catch (err) {
-          // Stop looking songs up here, but still add what is already resolved
-          // and let the other provider have its turn.
-          errors.push(`${provider} lookup failed: ${summarizeError(err)}`);
-          break;
-        }
-        if (resolution.status === "matched") {
+
+        let providerTrackId = mappings.get(row.canonicalTrackId);
+        if (!providerTrackId || isAppleLibraryId(provider, providerTrackId)) {
+          if (lookedUp.has(row.canonicalTrackId)) continue;
+          let resolution;
+          try {
+            resolution = await adapter.resolveTrack(row);
+          } catch (err) {
+            // Stop looking songs up here, but still add what is already resolved
+            // and let the other provider have its turn.
+            errors.push(`${provider} lookup failed: ${summarizeError(err)}`);
+            break;
+          }
+          if (resolution.status !== "matched") {
+            await recordUnmatched(
+              db,
+              canonicalPlaylistId,
+              row.firstSeenProvider,
+              row.canonicalTrackId,
+              `no match on ${provider}: ${resolution.reason}`,
+              { canonicalTrackId: row.canonicalTrackId }
+            );
+            continue;
+          }
+          providerTrackId = resolution.providerTrackId;
           await upsertTrackMapping(
             db,
             row.canonicalTrackId,
             provider,
-            resolution.providerTrackId,
+            providerTrackId,
             resolution.providerUri,
             resolution.matchMethod,
             resolution.confidence
           );
-          if (!currentIds.has(resolution.providerTrackId)) toAdd.set(resolution.providerTrackId, row);
-        } else {
-          await recordUnmatched(
-            db,
-            canonicalPlaylistId,
-            row.firstSeenProvider,
-            row.canonicalTrackId,
-            `no match on ${provider}: ${resolution.reason}`,
-            { canonicalTrackId: row.canonicalTrackId }
-          );
         }
+        // Another song in the list already stands for this catalog entry.
+        if (currentIds.has(providerTrackId)) {
+          await markPlaced(db, target, [row.canonicalTrackId]);
+          continue;
+        }
+        if (toAdd.has(providerTrackId)) continue;
+        const candidate = { providerTrackId, canonicalTrackId: row.canonicalTrackId, attempts, firstSeenProvider: row.firstSeenProvider };
+        if (attempts > 0) toRetry.push(candidate);
+        else toAdd.set(providerTrackId, candidate);
       }
-      if (toAdd.size === 0) continue;
 
-      const oneByOne = await lastAddFailed(db, canonicalPlaylistId, provider);
-      const batchSize = oneByOne ? 1 : ADD_BATCH_SIZE;
-      const pending = [...toAdd.entries()].slice(0, oneByOne ? MAX_SINGLE_ADDS : undefined);
+      const batches: Candidate[][] = toRetry.map((c) => [c]);
+      const fresh = [...toAdd.values()];
+      for (let i = 0; i < fresh.length; i += ADD_BATCH_SIZE) batches.push(fresh.slice(i, i + ADD_BATCH_SIZE));
+
       let added = 0;
-      let failuresInARow = 0;
-      for (let i = 0; i < pending.length; i += batchSize) {
-        const batch = pending.slice(i, i + batchSize);
+      for (const candidates of batches) {
+        const reserved = await reserve(db, link.ppRowId, candidates);
+        const batch = candidates.filter((c) => reserved.has(c.canonicalTrackId));
+        if (batch.length === 0) continue;
+        const batchIds = batch.map((c) => c.canonicalTrackId);
         try {
           await adapter.addTracks(
             link.providerPlaylistId,
-            batch.map(([id]) => id)
+            batch.map((c) => c.providerTrackId)
           );
-          added += batch.length;
-          failuresInARow = 0;
         } catch (err) {
-          // The provider may have applied a failed add, so it is never repeated
-          // in this run: the next run reads the playlist again first.
-          failuresInARow += 1;
-          const row = batch[0][1];
-          if (oneByOne) {
-            await recordUnmatched(db, canonicalPlaylistId, row.firstSeenProvider, row.canonicalTrackId, `${provider} ${REFUSED_REASON}`, {
-              canonicalTrackId: row.canonicalTrackId,
-            });
-          }
-          if (!oneByOne || failuresInARow >= 3) {
-            errors.push(`${provider} add failed: ${summarizeError(err)}`);
+          errors.push(`${provider} add failed: ${summarizeError(err)}`);
+          if (wasNotProcessed(err)) {
+            // Nothing was added, so the songs are free to go in the next run.
+            await releaseReservations(db, link.ppRowId, batch);
             break;
           }
+          // Unknown result: the songs stay reserved. The next reads show which
+          // ones arrived; the rest are retried one at a time, further and further apart.
+          if (batch.length === 1) {
+            await recordUnmatched(db, canonicalPlaylistId, batch[0].firstSeenProvider, batchIds[0], `${provider} could not add this song`, {
+              canonicalTrackId: batchIds[0],
+            });
+            continue;
+          }
+          break;
         }
+        added += batch.length;
+        await markPlaced(db, target, batchIds);
       }
       if (provider === "spotify") outcome.spotifyAddedCount += added;
       else outcome.appleAddedCount += added;
-      if (added > 0 && !incomplete) await saveCount(items.length + added);
+      if (added > 0) await saveCount(items.length + added);
     }
 
     const openUnmatched = await db
@@ -423,7 +533,8 @@ export async function syncCanonicalPlaylist(
   await db
     .update(canonicalPlaylists)
     .set({ lastSyncStatus: outcome.status, lastSyncCompletedAt: now })
-    .where(eq(canonicalPlaylists.id, canonicalPlaylistId));
+    // A run that was taken over as stale must not close its successor's claim.
+    .where(and(eq(canonicalPlaylists.id, canonicalPlaylistId), eq(canonicalPlaylists.lastSyncStartedAt, claimed)));
   activeRuns.delete(runId);
 
   return outcome;
@@ -501,7 +612,9 @@ export async function syncAllEnabled(
   const enabled = await db
     .select({ id: canonicalPlaylists.id, userId: canonicalPlaylists.userId })
     .from(canonicalPlaylists)
-    .where(eq(canonicalPlaylists.syncEnabled, true));
+    .where(eq(canonicalPlaylists.syncEnabled, true))
+    // Longest-waiting first, so a slow playlist can't keep the others from their turn.
+    .orderBy(sql`${canonicalPlaylists.lastSyncStartedAt} asc nulls first`);
 
   const results: Record<string, SyncOutcome> = {};
   for (const row of enabled) {

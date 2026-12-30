@@ -78,12 +78,14 @@ runs, stale takeover after 15 min):
 
 Safeguards against adding a song twice:
 
+- `playlist_placements` records every song seen in, or sent to, each provider playlist. A song with a
+  record is never sent again because a read left it out. So a song removed on one service stays
+  removed there; it is not deleted from the other.
+- Songs are reserved in that table before they are sent. After a failed add the next reads show what
+  arrived; the rest are retried one at a time after 30 minutes, 2, 8 and 32 hours, then listed as unmatched.
 - A read whose length differs from the total the provider reports is rejected.
 - A song counts as present by provider ID, ISRC, or equal title, artist and length, so a read that
-  leaves out catalog details doesn't make songs look new or missing.
-- When a playlist shrank and many known songs are gone, those songs are not put back. New songs still sync.
-- After a rejected batch, the next run adds songs one at a time. A song the provider refuses is listed as
-  unmatched and tried again after 6 hours.
+  leaves out catalog details doesn't make songs look new.
 
 The every-10-minute job is `scripts/cron.mts` (`pnpm worker`): one sync of every enabled playlist, then
 exit, with an 8-minute limit. `POST /api/cron/sync` with `Bearer ${CRON_SECRET}` runs the same sync by hand.

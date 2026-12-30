@@ -1,4 +1,4 @@
-import { providerFetchJson } from "./http";
+import { MAX_PLAYLIST_ITEMS, providerFetchJson } from "./http";
 import {
   IncompletePlaylistError,
   type CreatePlaylistInput,
@@ -175,7 +175,7 @@ export class SpotifyAdapter implements MusicProviderAdapter {
           inCatalog: !track.is_local,
         });
       }
-      if ((page.items ?? []).length < 100 || out.length > 10_000) break;
+      if ((page.items ?? []).length < 100 || received > MAX_PLAYLIST_ITEMS) break;
       offset += 100;
     }
     // Acting on a partial read would re-add every song it left out.

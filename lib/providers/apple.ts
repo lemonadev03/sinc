@@ -1,5 +1,5 @@
 import { SignJWT, importPKCS8 } from "jose";
-import { providerFetch, providerFetchJson } from "./http";
+import { MAX_PLAYLIST_ITEMS, providerFetch, providerFetchJson } from "./http";
 import {
   IncompletePlaylistError,
   type CreatePlaylistInput,
@@ -162,7 +162,7 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
           inCatalog: Boolean(catalogId),
         });
       }
-      if ((page.data ?? []).length < 100 || out.length > 10_000) break;
+      if ((page.data ?? []).length < 100 || received > MAX_PLAYLIST_ITEMS) break;
       offset += 100;
     }
     // Acting on a partial read would re-add every song it left out.

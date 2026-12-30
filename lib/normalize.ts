@@ -53,9 +53,9 @@ export function durationsClose(a: number | null | undefined, b: number | null | 
 
 export type SongIdentity = { isrc?: string | null; title: string; artist: string; durationMs?: number | null };
 
-/** "A" and "A & B" count as the same act: Spotify gives the first artist, Apple the full credit. */
-function sameArtist(a: string, b: string): boolean {
-  return a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
+/** Spotify gives the first artist, Apple the full credit ("A, B & C"). */
+function firstArtist(artist: string): string {
+  return normalizeArtist(artist.split(/\s*[,&]\s*|\s+(?:x|and)\s+/i)[0]);
 }
 
 /**
@@ -65,7 +65,7 @@ function sameArtist(a: string, b: string): boolean {
  */
 export class SongIndex<T extends SongIdentity> {
   private byIsrc = new Map<string, T>();
-  private byTitle = new Map<string, { artist: string; song: T }[]>();
+  private byTitle = new Map<string, { artist: string; first: string; song: T }[]>();
 
   constructor(songs: Iterable<T> = []) {
     for (const song of songs) this.add(song);
@@ -78,8 +78,9 @@ export class SongIndex<T extends SongIdentity> {
     const artist = normalizeArtist(song.artist);
     if (!title || !artist) return;
     const bucket = this.byTitle.get(title);
-    if (bucket) bucket.push({ artist, song });
-    else this.byTitle.set(title, [{ artist, song }]);
+    const entry = { artist, first: firstArtist(song.artist), song };
+    if (bucket) bucket.push(entry);
+    else this.byTitle.set(title, [entry]);
   }
 
   find(song: SongIdentity): T | undefined {
@@ -93,7 +94,7 @@ export class SongIndex<T extends SongIdentity> {
       if (!durationsClose(candidate.song.durationMs, song.durationMs)) return false;
       if (candidate.artist === artist) return true;
       const lengthsKnown = candidate.song.durationMs != null && song.durationMs != null;
-      return lengthsKnown && sameArtist(candidate.artist, artist);
+      return lengthsKnown && candidate.first !== "" && candidate.first === firstArtist(song.artist);
     })?.song;
   }
 }
