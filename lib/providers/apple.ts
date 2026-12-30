@@ -1,5 +1,5 @@
 import { SignJWT, importPKCS8 } from "jose";
-import { MAX_PLAYLIST_ITEMS, providerFetch, providerFetchJson } from "./http";
+import { pages, ServiceError, providerFetchJson } from "./http";
 import {
   IncompletePlaylistError,
   type CreatePlaylistInput,
@@ -8,7 +8,7 @@ import {
   type ProviderTrack,
   type TrackResolution,
 } from "./types";
-import { normalizeArtist, normalizeIsrc, normalizeTitle, durationsClose } from "../normalize";
+import { metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
 
 const API = "https://api.music.apple.com";
 
@@ -76,28 +76,41 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
   constructor(
     private getDeveloperToken: () => Promise<string>,
     private getMusicUserToken: () => Promise<string>,
-    private storefront: string
+    private storefront: string,
+    private rejectToken?: () => Promise<void>
   ) {}
 
-  private async api<T>(path: string, init?: RequestInit & { okStatuses?: number[] }): Promise<T> {
-    const [developerToken, mut] = await Promise.all([this.getDeveloperToken(), this.getMusicUserToken()]);
-    return providerFetchJson<T>("apple", `${API}${path}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${developerToken}`,
-        "Media-User-Token": mut,
-        ...(init?.headers ?? {}),
-      },
-    });
+  private async api<T>(path: string, init?: RequestInit): Promise<T> {
+    const developerToken = await this.getDeveloperToken();
+    const token = await this.getMusicUserToken();
+    const url = new URL(path, API);
+    const headers = { Authorization: `Bearer ${developerToken}`, "Media-User-Token": token };
+    try {
+      return await providerFetchJson<T>("apple", url.href, { ...init, headers });
+    } catch (err) {
+      if (!(err instanceof ServiceError) || ![401, 403].includes(err.status) || !url.pathname.startsWith("/v1/me/")) throw err;
+      // One denied request says nothing about access to the rest of the library.
+      if (err.status === 403) {
+        const probe = await providerFetchJson("apple", API + "/v1/me/storefront", { headers }).catch((error) => error);
+        if (!(probe instanceof ServiceError) || probe.status !== 403) throw err;
+      } else if (err.status === 401) {
+        const probe = await providerFetchJson<{ data: unknown[] }>("apple", API + "/v1/storefronts?limit=1", {
+          headers: { Authorization: headers.Authorization },
+        }).catch(() => null);
+        if (!probe?.data?.length) throw err;
+      }
+      await this.rejectToken?.();
+      throw new ServiceError("apple", init?.method ?? "GET", err.status, "reconnect");
+    }
   }
 
   async listPlaylists(): Promise<ProviderPlaylist[]> {
     const out: ProviderPlaylist[] = [];
-    let offset = 0;
-    for (;;) {
-      const page = await this.api<{ data: AmResource[] }>(
-        `/v1/me/library/playlists?limit=100&offset=${offset}`
-      );
+    let next: string | null | undefined = API + "/v1/me/library/playlists?limit=100&offset=0";
+    const pageUrl = pages("apple", next);
+    while (next) {
+      const page: { data: AmResource[]; next?: string } = await this.api(pageUrl(next, out.length));
+      next = page.next;
       for (const p of page.data ?? []) {
         out.push({
           providerPlaylistId: p.id,
@@ -109,43 +122,34 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
           trackCount: p.attributes?.trackCount ?? 0,
         });
       }
-      if ((page.data ?? []).length < 100 || out.length > 10_000) break;
-      offset += 100;
     }
     return out;
   }
 
   async getPlaylistItems(playlistId: string): Promise<ProviderTrack[]> {
     const out: ProviderTrack[] = [];
-    let offset = 0;
     let received = 0;
     let expected: number | null = null;
-    for (;;) {
-      const url = `/v1/me/library/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100&offset=${offset}&include=catalog`;
-      const res = await this.raw(url);
-      if (res.status === 404) {
-        const body = (await res.json().catch(() => null)) as { errors?: { code?: string }[] } | null;
-        // Apple 404s (code 40403, "No related resources") the tracks
-        // relationship of an EMPTY library playlist instead of returning [].
-        // A genuinely deleted playlist 404s with a different code.
-        if (body?.errors?.[0]?.code === "40403") break;
-        const err = new Error(`[apple] GET ${url} -> 404 playlist missing`);
-        (err as Error & { status?: number }).status = 404;
+    let next: string | undefined = `${API}/v1/me/library/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100&offset=0&include=catalog`;
+    const pageUrl = pages("apple", next);
+    while (next) {
+      let page: { data: AmResource[]; meta?: { total?: number }; next?: string };
+      try {
+        page = await this.api(pageUrl(next, received));
+      } catch (err) {
+        if (!received && err instanceof ServiceError && err.reason === "empty") break;
         throw err;
       }
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        const err = new Error(`[apple] GET ${url} -> ${res.status} ${text.slice(0, 300)}`);
-        (err as Error & { status?: number }).status = res.status;
-        throw err;
-      }
-      const page = (await res.json()) as { data: AmResource[]; meta?: { total?: number } };
+      next = page.next;
+      if (!Array.isArray(page.data)) throw new ServiceError("apple", "GET", 200, "invalid_page");
       received += (page.data ?? []).length;
-      expected = page.meta?.total ?? expected;
+      expected = expected ?? page.meta?.total ?? null;
       for (const item of page.data ?? []) {
         // `include=catalog` materializes catalog attributes in relationships when available
         const catalog = item.relationships?.catalog?.data?.[0];
-        const catalogId = catalog?.id ?? item.attributes?.playParams?.catalogId;
+        if (item.type !== "library-songs" && item.type !== "songs") continue;
+        if (catalog && catalog.type !== "songs") continue;
+        const catalogId = item.type === "songs" ? item.id : catalog?.id ?? item.attributes?.playParams?.catalogId;
         const attrs = catalog?.attributes ?? item.attributes ?? {};
         const title = attrs.name ?? item.attributes?.name;
         if (!title) continue;
@@ -157,13 +161,11 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
           artist: attrs.artistName ?? item.attributes?.artistName ?? "",
           albumTitle: attrs.albumName ?? null,
           durationMs: attrs.durationInMillis ?? item.attributes?.durationInMillis ?? null,
-          explicit: attrs.contentRating === "explicit",
+          explicit: (attrs.contentRating ?? item.attributes?.contentRating) === "explicit",
           isLocal: false,
           inCatalog: Boolean(catalogId),
         });
       }
-      if ((page.data ?? []).length < 100 || received > MAX_PLAYLIST_ITEMS) break;
-      offset += 100;
     }
     // Acting on a partial read would re-add every song it left out.
     if (expected !== null && received !== expected) {
@@ -172,37 +174,13 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
     return out;
   }
 
-  /** Authenticated raw request — lets callers inspect status codes directly. */
-  private async raw(path: string): Promise<Response> {
-    const [developerToken, mut] = await Promise.all([this.getDeveloperToken(), this.getMusicUserToken()]);
-    return providerFetch("apple", `${API}${path}`, {
-      headers: {
-        Authorization: `Bearer ${developerToken}`,
-        "Media-User-Token": mut,
-      },
-    });
-  }
-
   async createPlaylist(input: CreatePlaylistInput): Promise<ProviderPlaylist> {
-    const body = {
-      attributes: { name: input.name, description: input.description ?? "" },
-      relationships: { tracks: { data: [] } },
-    };
-    let created: AmResource;
-    try {
-      const res = await this.api<{ data: AmResource[] }>("/v1/me/library/playlists", {
-        method: "POST",
-        body: JSON.stringify(body),
-      });
-      created = res.data[0];
-    } catch {
-      // some accounts reject an empty tracks relationship — retry attributes-only
-      const res = await this.api<{ data: AmResource[] }>("/v1/me/library/playlists", {
-        method: "POST",
-        body: JSON.stringify({ attributes: body.attributes }),
-      });
-      created = res.data[0];
-    }
+    const res = await this.api<{ data: AmResource[] }>("/v1/me/library/playlists", {
+      method: "POST",
+      body: JSON.stringify({ attributes: { name: input.name, description: input.description ?? "" } }),
+    });
+    const created = res?.data?.[0];
+    if (!created?.id) throw new ServiceError("apple", "POST", 201, "invalid_response");
     return {
       providerPlaylistId: created.id,
       name: created.attributes?.name ?? input.name,
@@ -215,6 +193,7 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
   }
 
   async addTracks(playlistId: string, trackIds: string[]): Promise<void> {
+    if (trackIds.some((id) => !/^\d+$/.test(id))) throw new ServiceError("apple", "POST", 0, "invalid_catalog_id");
     for (let i = 0; i < trackIds.length; i += 100) {
       const batch = trackIds.slice(i, i + 100);
       await this.api(`/v1/me/library/playlists/${encodeURIComponent(playlistId)}/tracks`, {
@@ -232,55 +211,37 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
     explicitHint?: boolean;
   }): Promise<TrackResolution> {
     const isrc = normalizeIsrc(canonical.isrc);
+    if (!this.storefront) throw new ServiceError("apple", "GET", 0, "missing_storefront");
+    const catalog = `/v1/catalog/${encodeURIComponent(this.storefront)}`;
+    const eligible = (s: AmResource) =>
+      s.type === "songs" && /^\d+$/.test(s.id) && !!s.attributes &&
+      (canonical.explicitHint == null || canonical.explicitHint === (s.attributes.contentRating === "explicit"));
+    const distance = (s: AmResource) => canonical.durationMs == null || s.attributes?.durationInMillis == null
+      ? Infinity : Math.abs(s.attributes.durationInMillis - canonical.durationMs);
+    const rank = (a: AmResource, b: AmResource) =>
+      Number(!!b.attributes?.playParams) - Number(!!a.attributes?.playParams) || distance(a) - distance(b);
     if (isrc) {
-      // documented catalog lookup by ISRC
-      const res = await this.api<{ data: AmResource[] }>(
-        `/v1/catalog/${encodeURIComponent(this.storefront)}/songs?filter[isrc]=${isrc}`
-      );
-      const song = res.data?.[0];
-      if (song?.id) {
-        return {
-          status: "matched",
-          providerTrackId: song.id,
-          providerUri: null,
-          matchMethod: "isrc",
-          confidence: 95,
-        };
+      const res = await this.api<{ data: AmResource[] }>(`${catalog}/songs?filter[isrc]=${isrc}`);
+      const song = res.data?.filter(eligible)
+        .filter((s) => !s.attributes?.isrc || normalizeIsrc(s.attributes.isrc) === isrc)
+        .sort(rank)[0];
+      if (song) {
+        return { status: "matched", providerTrackId: song.id, providerUri: null, matchMethod: "isrc", confidence: 95 };
       }
     }
 
-    const term = `${canonical.title} ${canonical.artist}`.trim();
+    const term = `${canonical.title} ${primaryCredit(canonical.artist)}`.trim();
     if (!term) return { status: "unmatched", reason: "missing title/artist" };
     const search = await this.api<{ results: { songs?: { data: AmResource[] } } }>(
-      `/v1/catalog/${encodeURIComponent(this.storefront)}/search?term=${encodeURIComponent(term)}&types=songs&limit=10`
+      `${catalog}/search?term=${encodeURIComponent(term)}&types=songs&limit=10`
     );
-    const candidates = search.results?.songs?.data ?? [];
-    const nTitle = normalizeTitle(canonical.title);
-    const nArtist = normalizeArtist(canonical.artist);
-    const scored = candidates
-      .filter((s) => s.attributes?.name)
-      .map((s) => {
-        let score = 0;
-        const a = s.attributes!;
-        if (normalizeTitle(a.name ?? "") === nTitle && normalizeArtist(a.artistName ?? "") === nArtist) {
-          score = 70;
-          if (durationsClose(a.durationInMillis ?? null, canonical.durationMs)) score += 10;
-          if ((a.contentRating === "explicit") === (canonical.explicitHint ?? false)) score += 5;
-        }
-        return { s, score };
-      })
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score);
-
-    const best = scored[0];
-    if (best && best.score >= 70) {
-      return {
-        status: "matched",
-        providerTrackId: best.s.id,
-        providerUri: null,
-        matchMethod: "metadata",
-        confidence: Math.min(best.score, 95),
-      };
+    const best = search.results?.songs?.data?.filter(eligible).filter((s) => metadataMatches(canonical, {
+      title: s.attributes?.name ?? "",
+      artist: s.attributes?.artistName ?? "",
+      durationMs: s.attributes?.durationInMillis,
+    })).sort(rank)[0];
+    if (best) {
+      return { status: "matched", providerTrackId: best.id, providerUri: null, matchMethod: "metadata", confidence: 80 };
     }
     return { status: "unmatched", reason: "no catalog match in storefront" };
   }
@@ -292,7 +253,7 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
       `/v1/catalog/${encodeURIComponent(this.storefront)}/search?term=${encodeURIComponent(t)}&types=songs&limit=${limit}`
     );
     return (search.results?.songs?.data ?? [])
-      .filter((s) => s.attributes?.name)
+      .filter((s) => s.type === "songs" && /^\d+$/.test(s.id) && s.attributes?.name)
       .map((s) => {
         const a = s.attributes!;
         return {

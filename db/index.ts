@@ -9,6 +9,7 @@ type DbHandle = { db: ReturnType<typeof drizzle>; client: postgres.Sql };
 declare global {
   // eslint-disable-next-line no-var
   var __playlistSyncDb: DbHandle | undefined;
+  var __playlistSyncStarting: Promise<DbHandle> | undefined;
 }
 
 /** An open connection keeps the web service awake on Railway, so idle ones are closed. */
@@ -38,8 +39,8 @@ async function runMigrations(url: string): Promise<void> {
  * Applies migrations. Caller is responsible for cleanup.
  */
 export async function createDb(url: string): Promise<{ db: DbHandle["db"]; client: postgres.Sql; close: () => Promise<void> }> {
-  const handle = connect(url);
   await runMigrations(url);
+  const handle = connect(url);
   return {
     db: handle.db,
     client: handle.client,
@@ -51,20 +52,26 @@ export async function createDb(url: string): Promise<{ db: DbHandle["db"]; clien
 
 /** Singleton handle for the app. Migrates once on first use. */
 export async function getDb() {
-  if (!globalThis.__playlistSyncDb) {
-    const url = process.env.DATABASE_URL;
-    if (!url) throw new Error("DATABASE_URL is not set");
-    const handle = connect(url);
-    await runMigrations(url);
-    globalThis.__playlistSyncDb = handle;
-  }
-  return globalThis.__playlistSyncDb.db;
+  if (globalThis.__playlistSyncDb) return globalThis.__playlistSyncDb.db;
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("DATABASE_URL is not set");
+  globalThis.__playlistSyncStarting ??= createDb(url)
+    .then((handle) => {
+      globalThis.__playlistSyncDb = handle;
+      return handle;
+    })
+    .finally(() => {
+      globalThis.__playlistSyncStarting = undefined;
+    });
+  return (await globalThis.__playlistSyncStarting).db;
 }
 
 /** Closes the app's connections so a one-shot process can exit. */
 export async function closeDb(): Promise<void> {
-  await globalThis.__playlistSyncDb?.client.end({ timeout: 5 });
+  const handle = globalThis.__playlistSyncDb ?? await globalThis.__playlistSyncStarting;
+  await handle?.client.end({ timeout: 5 });
   globalThis.__playlistSyncDb = undefined;
 }
 
 export type AppDb = DbHandle["db"];
+export type DbTransaction = Parameters<Parameters<AppDb["transaction"]>[0]>[0];

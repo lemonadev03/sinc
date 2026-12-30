@@ -1,11 +1,11 @@
 import { and, eq } from "drizzle-orm";
-import { getDb } from "@/db";
+import { getDb, type AppDb } from "@/db";
 import { musicConnections } from "@/db/schema";
 import { config, appleConfigured, spotifyConfigured } from "../config";
 import { decryptSecret, encryptSecret } from "../crypto";
 import { AppleMusicAdapter, getAppleDeveloperToken } from "./apple";
 import { SpotifyAdapter, refreshSpotifyToken } from "./spotify";
-import { log } from "../log";
+import { providerFetchJson, ServiceError } from "./http";
 import type { Provider } from "./types";
 
 async function loadConnection(userId: string, provider: Provider) {
@@ -20,45 +20,42 @@ async function loadConnection(userId: string, provider: Provider) {
 export async function getSpotifyAdapter(userId: string): Promise<SpotifyAdapter | null> {
   const conn = await loadConnection(userId, "spotify");
   if (!conn) return null;
-  const myExternalId = conn.externalAccountId;
-
-  const getAccessToken = async (): Promise<string> => {
-    const fresh = await loadConnection(userId, "spotify");
-    if (!fresh) throw new Error("spotify connection missing");
-    const expiresAt = fresh.tokenExpiresAt?.getTime() ?? 0;
-    let accessToken = fresh.accessTokenEncrypted ? decryptSecret(fresh.accessTokenEncrypted) : null;
-    if (accessToken && expiresAt > Date.now() + 60_000) return accessToken;
-
-    const refreshToken = fresh.refreshTokenEncrypted ? decryptSecret(fresh.refreshTokenEncrypted) : null;
-    if (!refreshToken) {
-      await markNeedsReconnect(userId, "spotify");
-      throw new Error("spotify needs reconnect: no refresh token");
-    }
-    try {
-      const refreshed = await refreshSpotifyToken(
-        refreshToken,
-        config.spotify.clientId!,
-        config.spotify.clientSecret!
-      );
-      accessToken = refreshed.accessToken;
-      await (await getDb())
-        .update(musicConnections)
-        .set({
+  const db = await getDb();
+  const getAccessToken = async (rejected?: string): Promise<string> => {
+    // Hold the connection row across token rotation. Waiters re-read the winner's token.
+    const result = await db.transaction(async (tx) => {
+      const [fresh] = await tx.select().from(musicConnections).where(eq(musicConnections.id, conn.id)).for("update");
+      if (!fresh || fresh.needsReconnect) throw new ServiceError("spotify", "token", 401, "reconnect");
+      const token = fresh.accessTokenEncrypted && decryptSecret(fresh.accessTokenEncrypted);
+      if (token && token !== rejected && (fresh.tokenExpiresAt?.getTime() ?? 0) > Date.now() + 60_000) return token;
+      if (!fresh.refreshTokenEncrypted) throw new ServiceError("spotify", "token", 401, "missing_token");
+      try {
+        const refreshed = await refreshSpotifyToken(
+          decryptSecret(fresh.refreshTokenEncrypted),
+          config.spotify.clientId!,
+          config.spotify.clientSecret!,
+          tx as unknown as AppDb
+        );
+        await tx.update(musicConnections).set({
           accessTokenEncrypted: encryptSecret(refreshed.accessToken),
           refreshTokenEncrypted: encryptSecret(refreshed.refreshToken),
           tokenExpiresAt: new Date(Date.now() + refreshed.expiresInSeconds * 1000),
-          needsReconnect: false,
           lastValidatedAt: new Date(),
-        })
-        .where(eq(musicConnections.id, fresh.id));
-      return accessToken;
-    } catch (err) {
-      await markNeedsReconnect(userId, "spotify");
-      throw new Error(`spotify token refresh failed: ${(err as Error).message}`);
-    }
+        }).where(eq(musicConnections.id, fresh.id));
+        return refreshed.accessToken;
+      } catch (err) {
+        if (err instanceof ServiceError && err.reason === "invalid_grant") {
+          await tx.update(musicConnections).set({ needsReconnect: true }).where(eq(musicConnections.id, fresh.id));
+        }
+        // Commit invalid_grant or a service cooldown before surfacing the error.
+        return err instanceof Error ? err : new ServiceError("spotify", "token", 0);
+      }
+    });
+    if (result instanceof Error) throw result;
+    return result;
   };
 
-  return new SpotifyAdapter(getAccessToken, myExternalId);
+  return new SpotifyAdapter(getAccessToken, conn.externalAccountId);
 }
 
 export async function getAppleAdapter(userId: string): Promise<AppleMusicAdapter | null> {
@@ -71,45 +68,29 @@ export async function getAppleAdapter(userId: string): Promise<AppleMusicAdapter
     return developerToken;
   };
   const getMusicUserToken = async () => {
-    const fresh = await loadConnection(userId, "apple");
-    if (!fresh?.musicUserTokenEncrypted) {
-      await markNeedsReconnect(userId, "apple");
-      throw new Error("apple needs reconnect: no music user token");
-    }
-    return decryptSecret(fresh.musicUserTokenEncrypted);
+    if (conn.needsReconnect || !conn.musicUserTokenEncrypted) throw new ServiceError("apple", "token", 401, "reconnect");
+    return decryptSecret(conn.musicUserTokenEncrypted);
   };
 
-  return new AppleMusicAdapter(getDeveloperToken, getMusicUserToken, conn.storefront ?? "us");
+  return new AppleMusicAdapter(getDeveloperToken, getMusicUserToken, conn.storefront ?? "", async () => {
+    await (await getDb()).update(musicConnections).set({ needsReconnect: true })
+      .where(and(eq(musicConnections.id, conn.id), eq(musicConnections.musicUserTokenEncrypted, conn.musicUserTokenEncrypted!)));
+  });
 }
 
-export async function markNeedsReconnect(userId: string, provider: Provider): Promise<void> {
-  await (await getDb())
-    .update(musicConnections)
-    .set({ needsReconnect: true })
-    .where(and(eq(musicConnections.userId, userId), eq(musicConnections.provider, provider)));
-  log.warn("connection marked needs-reconnect", { provider });
-}
-
-/** Validate a stored Apple connection by hitting a personalized endpoint. */
-export async function validateAppleConnection(userId: string, musicUserToken: string): Promise<{ storefront: string }> {
-  const { developerToken } = await getAppleDeveloperToken(config.apple);
-  let storefront = "us";
+export async function validateAppleConnection(_userId: string, musicUserToken: string): Promise<{ storefront: string }> {
   try {
-    const res = await fetch(`${"https://api.music.apple.com"}/v1/me/storefront`, {
+    const { developerToken } = await getAppleDeveloperToken(config.apple);
+    const res = await providerFetchJson<{ data?: { id?: string }[] }>("apple", "https://api.music.apple.com/v1/me/storefront", {
       headers: { Authorization: `Bearer ${developerToken}`, "Media-User-Token": musicUserToken },
-      cache: "no-store",
     });
-    if (res.ok) {
-      const json = (await res.json()) as { data?: { id?: string }[] };
-      storefront = json.data?.[0]?.id ?? "us";
-    } else if (res.status === 401 || res.status === 403) {
-      throw new Error("Apple Music rejected the music user token");
-    }
+    const storefront = res?.data?.[0]?.id;
+    if (!storefront || !/^[a-z]{2}$/i.test(storefront)) throw new Error();
+    return { storefront };
   } catch (err) {
-    if ((err as Error).message.includes("rejected")) throw err;
-    log.warn("storefront lookup failed, defaulting to us", { err: (err as Error).message });
+    if (err instanceof ServiceError && err.status === 403) throw new Error("Apple Music rejected the music user token");
+    throw new Error("Apple Music could not verify your storefront. Please try again later.");
   }
-  return { storefront };
 }
 
 export async function getAdaptersForUser(userId: string): Promise<{

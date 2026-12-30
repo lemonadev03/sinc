@@ -1,4 +1,4 @@
-# playlist-sync
+# sinc
 
 Spotify ⇄ Apple Music playlist synchronization with an internal **canonical playlist** as the
 source of truth. Built for [STA-2151](https://linear.app/bscale-labs/issue/STA-2151).
@@ -20,9 +20,9 @@ on the other within the next 10-minute run. Deletes and reorders never propagate
 ## Getting started
 
 ```bash
-npm install
+pnpm install
 cp .env.example .env   # point DATABASE_URL at any Postgres; fill provider creds as you get them
-npm run dev
+pnpm dev
 ```
 
 Migrations apply automatically on first DB access (advisory-locked, safe for concurrent boots).
@@ -32,9 +32,9 @@ Running tests: point `TEST_DATABASE_URL` at a scratch Postgres (tests create + m
 databases per case):
 
 ```bash
-docker run -d --name sinc-test-pg -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
-  -e POSTGRES_DB=test -p 54331:5432 postgres:16-alpine
-npm test
+docker run -d --name sinc-test-pg --tmpfs /var/lib/postgresql -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test \
+  -e POSTGRES_DB=test -p 54331:5432 postgres:18-alpine
+pnpm test
 ```
 
 ### Spotify setup
@@ -44,7 +44,7 @@ npm test
 3. Set `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`.
 
 Uses the Authorization Code flow with the minimal playlist scopes
-(`playlist-read-private playlist-modify-private playlist-modify-public`), automatic token refresh,
+(`playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public`), automatic token refresh,
 and the **current** Web API playlist item routes (`GET /playlists/{id}/items`,
 `POST /playlists/{id}/items` — the post-February-2026 routes).
 
@@ -81,14 +81,19 @@ Safeguards against adding a song twice:
 - `playlist_placements` records every song seen in, or sent to, each provider playlist. A song with a
   record is never sent again because a read left it out. So a song removed on one service stays
   removed there; it is not deleted from the other.
-- Songs are reserved in that table before they are sent. After a failed add the next reads show what
-  arrived; the rest are retried one at a time after 30 minutes, 2, 8 and 32 hours, then listed as unmatched.
+- Songs are reserved in that table before they are sent. If the service turned the request away, they are
+  free to go in the next run. If the result is unknown (a timeout or server error), they stay reserved and
+  are never sent again on their own; the next reads record the ones that arrived.
+- Two people who sync the same collaborative playlist share one check, so only one of them adds a song.
 - A read whose length differs from the total the provider reports is rejected.
 - A song counts as present by provider ID, ISRC, or equal title, artist and length, so a read that
   leaves out catalog details doesn't make songs look new.
 
 The every-10-minute job is `scripts/cron.mts` (`pnpm worker`): one sync of every enabled playlist, then
 exit, with an 8-minute limit. `POST /api/cron/sync` with `Bearer ${CRON_SECRET}` runs the same sync by hand.
+
+When Spotify or Apple Music asks sinc to slow down, `provider_limits` holds the time it may ask again, and
+both the website and the scheduled job wait for it.
 
 ## Spotify AI-policy compliance
 
@@ -101,18 +106,20 @@ rendered from our own inventory tables; typed/selection actions resolve in appli
 - Provider tokens + Apple MUT encrypted at rest (`ENCRYPTION_KEY`), never logged (log payloads are
   identifiers only; error summaries redact bearer tokens).
 - All queries user-scoped; ownership verified before writes (see `tests/ownership.test.ts`).
-- OAuth `state` cookie validation; cron Bearer auth; httpOnly SameSite=Lax sessions.
+- Log-ins are limited per visitor address (10 tries per account and 50 in total every 15 minutes), kept in
+  memory because the website runs as one process.
+- OAuth `state` cookie validation, tied to the signed-in user; cron Bearer auth; httpOnly SameSite=Lax sessions.
 - Disconnect removes credentials and pauses affected syncs; account deletion cascades away
   everything (tokens, inventory, canonical data, history).
 
 ## Scripts
 
 ```bash
-npm run dev         # dev server
-npm run build       # production build
-npm run test        # vitest suite
-npm run typecheck   # tsc --noEmit
-npm run db:generate # regenerate migrations after schema changes
+pnpm dev         # dev server
+pnpm build       # production build
+pnpm test        # vitest suite
+pnpm typecheck   # tsc --noEmit
+pnpm db:generate # regenerate migrations after schema changes
 ```
 
 ## Deployment notes

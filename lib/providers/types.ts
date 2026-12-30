@@ -71,8 +71,8 @@ export class ProviderAuthError extends Error {
 }
 
 export class ProviderRateLimitError extends Error {
-  constructor(provider: Provider, public retryAfterMs: number) {
-    super(`[${provider}] rate limited`);
+  constructor(provider: Provider, public retryAfterMs: number, quota = false) {
+    super(`[${provider}] 429 ${quota ? "QUOTA_EXCEEDED" : "rate_limited"}`);
     this.name = "ProviderRateLimitError";
   }
 }

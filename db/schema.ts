@@ -26,6 +26,12 @@ export const sessions = pgTable(
   (t) => [index("sessions_user_idx").on(t.userId)]
 );
 
+export const providerLimits = pgTable("provider_limits", {
+  provider: text("provider").primaryKey(),
+  retryAt: ts("retry_at").notNull(),
+  reason: text("reason").notNull(),
+});
+
 export const musicConnections = pgTable(
   "music_connections",
   {
@@ -112,6 +118,7 @@ export const playlistLinks = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    uniqueIndex("playlist_links_provider_idx").on(t.providerPlaylistId),
     uniqueIndex("playlist_links_canonical_provider_playlist_idx").on(
       t.canonicalPlaylistId,
       t.providerPlaylistId
@@ -132,6 +139,7 @@ export const canonicalTracks = pgTable(
     displayTitle: text("display_title").notNull(),
     displayArtist: text("display_artist").notNull(),
     durationMs: integer("duration_ms"),
+    explicit: boolean("explicit"),
     // identity key used for dedupe: isrc:XXX or meta:title|artist
     dedupeKey: text("dedupe_key").notNull(),
   },

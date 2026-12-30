@@ -1,19 +1,17 @@
-import { and, eq, isNull, desc } from "drizzle-orm";
+import { and, eq, isNull, desc, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import type { AppDb } from "@/db";
+import type { AppDb, DbTransaction } from "@/db";
 import {
   canonicalPlaylists,
   canonicalPlaylistTracks,
   canonicalTracks,
   playlistFollows,
   playlistShares,
-  trackMappings,
   trackSuggestions,
   users,
 } from "@/db/schema";
 import { randomToken } from "./crypto";
-import { ingestProviderTrack } from "./sync/tracks";
-import type { Provider } from "./providers/types";
+import { appendTrack, lockTracks } from "./sync/tracks";
 
 /** Shown on provider-created mirror playlists. No personal data leaves the app. */
 export const MIRROR_DESCRIPTION = "Created and managed by sinc · https://sinc.lesmonsaluta.com";
@@ -59,16 +57,27 @@ export async function createOrGetShare(userId: string, canonicalPlaylistId: stri
 
 export async function revokeShare(userId: string, canonicalPlaylistId: string) {
   const db = await getDb();
-  await db
-    .update(playlistShares)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(playlistShares.canonicalPlaylistId, canonicalPlaylistId),
-        eq(playlistShares.createdByUserId, userId),
-        isNull(playlistShares.revokedAt)
+  await db.transaction(async (tx) => {
+    const revokedAt = new Date();
+    const [share] = await tx
+      .update(playlistShares)
+      .set({ revokedAt })
+      .where(
+        and(
+          eq(playlistShares.canonicalPlaylistId, canonicalPlaylistId),
+          eq(playlistShares.createdByUserId, userId),
+          isNull(playlistShares.revokedAt)
+        )
       )
-    );
+      .returning({ id: playlistShares.id });
+    if (!share) return;
+    await tx
+      .update(playlistFollows)
+      .set({ detachedAt: revokedAt })
+      .where(
+        and(eq(playlistFollows.sourceCanonicalPlaylistId, canonicalPlaylistId), isNull(playlistFollows.detachedAt))
+      );
+  });
 }
 
 export async function getShareBySlug(slug: string) {
@@ -101,109 +110,59 @@ export async function getShareBySlug(slug: string) {
  * fresh provider searches.
  */
 export async function copyCanonicalTracks(
-  db: AppDb,
+  db: AppDb | DbTransaction,
   sourceCanonicalId: string,
   targetUserId: string,
   targetCanonicalId: string
 ): Promise<number> {
-  const sourceRows = await db
-    .select({
-      position: canonicalPlaylistTracks.position,
-      firstSeenProvider: canonicalPlaylistTracks.firstSeenProvider,
-      trackId: canonicalTracks.id,
-      isrc: canonicalTracks.isrc,
-      normalizedTitle: canonicalTracks.normalizedTitle,
-      normalizedArtist: canonicalTracks.normalizedArtist,
-      displayTitle: canonicalTracks.displayTitle,
-      displayArtist: canonicalTracks.displayArtist,
-      durationMs: canonicalTracks.durationMs,
-      dedupeKey: canonicalTracks.dedupeKey,
-    })
-    .from(canonicalPlaylistTracks)
-    .innerJoin(canonicalTracks, eq(canonicalTracks.id, canonicalPlaylistTracks.canonicalTrackId))
-    .where(eq(canonicalPlaylistTracks.canonicalPlaylistId, sourceCanonicalId))
-    .orderBy(canonicalPlaylistTracks.position);
-
-  let added = 0;
-  for (const row of sourceRows) {
-    // find-or-create in the target user's track universe
-    let target = (
-      await db
-        .select({ id: canonicalTracks.id })
-        .from(canonicalTracks)
-        .where(and(eq(canonicalTracks.userId, targetUserId), eq(canonicalTracks.dedupeKey, row.dedupeKey)))
-        .limit(1)
-    )[0];
-
-    if (!target) {
-      const id = crypto.randomUUID();
-      await db.insert(canonicalTracks).values({
-        id,
-        userId: targetUserId,
-        isrc: row.isrc,
-        normalizedTitle: row.normalizedTitle,
-        normalizedArtist: row.normalizedArtist,
-        displayTitle: row.displayTitle,
-        displayArtist: row.displayArtist,
-        durationMs: row.durationMs,
-        dedupeKey: row.dedupeKey,
-      });
-      target = { id };
-    }
-
-    const existingMembership = (
-      await db
-        .select({ trackId: canonicalPlaylistTracks.canonicalTrackId })
-        .from(canonicalPlaylistTracks)
-        .where(
-          and(
-            eq(canonicalPlaylistTracks.canonicalPlaylistId, targetCanonicalId),
-            eq(canonicalPlaylistTracks.canonicalTrackId, target.id)
-          )
+  return db.transaction(async (tx) => {
+    await lockTracks(tx, targetUserId);
+    const missing = await tx
+      .select({
+        title: canonicalTracks.displayTitle,
+        artist: canonicalTracks.displayArtist,
+        isrc: canonicalTracks.isrc,
+        durationMs: canonicalTracks.durationMs,
+        provider: canonicalPlaylistTracks.firstSeenProvider,
+      })
+      .from(canonicalPlaylistTracks)
+      .innerJoin(canonicalTracks, eq(canonicalTracks.id, canonicalPlaylistTracks.canonicalTrackId))
+      .where(
+        and(
+          eq(canonicalPlaylistTracks.canonicalPlaylistId, sourceCanonicalId),
+          sql`not exists (
+            select 1 from canonical_tracks t join canonical_playlist_tracks p on p.canonical_track_id = t.id
+            where p.canonical_playlist_id = ${targetCanonicalId} and t.user_id = ${targetUserId}
+              and (t.dedupe_key = ${canonicalTracks.dedupeKey} or (
+                ${canonicalTracks.isrc} is null and t.isrc is not null
+                and lower(t.display_title) = lower(${canonicalTracks.displayTitle})
+                and lower(t.display_artist) = lower(${canonicalTracks.displayArtist})
+              ))
+          )`
         )
-        .limit(1)
-    )[0];
-    if (!existingMembership) {
-      const count = await db
-        .select({ id: canonicalPlaylistTracks.canonicalTrackId })
-        .from(canonicalPlaylistTracks)
-        .where(eq(canonicalPlaylistTracks.canonicalPlaylistId, targetCanonicalId));
-      await db.insert(canonicalPlaylistTracks).values({
-        canonicalPlaylistId: targetCanonicalId,
-        canonicalTrackId: target.id,
-        position: count.length + 1,
-        firstSeenProvider: row.firstSeenProvider,
-      });
-      added += 1;
+      )
+      .orderBy(canonicalPlaylistTracks.position);
+
+    let added = 0;
+    for (const song of missing) {
+      const result = await appendTrack(tx, targetUserId, targetCanonicalId, song.provider, song);
+      if (result.inserted) added++;
     }
 
-    // carry over resolved mappings so the follower's first sync is search-free
-    const sourceMappings = await db
-      .select()
-      .from(trackMappings)
-      .where(eq(trackMappings.canonicalTrackId, row.trackId));
-    for (const m of sourceMappings) {
-      const existingMapping = (
-        await db
-          .select({ id: trackMappings.id })
-          .from(trackMappings)
-          .where(and(eq(trackMappings.canonicalTrackId, target.id), eq(trackMappings.provider, m.provider)))
-          .limit(1)
-      )[0];
-      if (!existingMapping) {
-        await db.insert(trackMappings).values({
-          id: crypto.randomUUID(),
-          canonicalTrackId: target.id,
-          provider: m.provider,
-          providerTrackId: m.providerTrackId,
-          providerUri: m.providerUri,
-          matchMethod: m.matchMethod,
-          confidence: m.confidence,
-        });
-      }
-    }
-  }
-  return added;
+    // Include mappings resolved after the original copy, in one statement.
+    await tx.execute(sql`
+      insert into track_mappings (id, canonical_track_id, provider, provider_track_id, provider_uri, match_method, confidence)
+      select gen_random_uuid()::text, t.id, m.provider, m.provider_track_id, m.provider_uri, m.match_method, m.confidence
+      from canonical_playlist_tracks p
+      join canonical_tracks s on s.id = p.canonical_track_id
+      join canonical_tracks t on t.user_id = ${targetUserId} and t.dedupe_key = s.dedupe_key
+      join track_mappings m on m.canonical_track_id = s.id
+      left join track_mappings existing on existing.canonical_track_id = t.id and existing.provider = m.provider
+      where p.canonical_playlist_id = ${sourceCanonicalId} and existing.id is null
+      on conflict do nothing
+    `);
+    return added;
+  });
 }
 
 // --- import / follow ---
@@ -213,46 +172,53 @@ export async function importShared(
   slug: string,
   opts: { follow: boolean }
 ): Promise<{ ok: true; canonicalPlaylistId: string } | { ok: false; error: string }> {
-  const share = await getShareBySlug(slug);
-  if (!share || share.revokedAt) return { ok: false, error: "This share link is no longer available." };
-  if (share.ownerId === userId && opts.follow) {
-    return { ok: false, error: "That's your own playlist — no need to follow it." };
-  }
-
   const db = await getDb();
-  const canonicalId = crypto.randomUUID();
-  await db.insert(canonicalPlaylists).values({
-    id: canonicalId,
-    userId,
-    name: share.name,
-    syncEnabled: true,
-  });
-  await copyCanonicalTracks(db, share.canonicalId, userId, canonicalId);
+  return db.transaction(async (tx) => {
+    const [share] = await tx
+      .select({
+        ownerId: playlistShares.createdByUserId,
+        canonicalId: playlistShares.canonicalPlaylistId,
+        name: canonicalPlaylists.name,
+      })
+      .from(playlistShares)
+      .innerJoin(canonicalPlaylists, eq(canonicalPlaylists.id, playlistShares.canonicalPlaylistId))
+      .where(and(eq(playlistShares.slug, slug), isNull(playlistShares.revokedAt)))
+      .for("update", { of: playlistShares });
+    if (!share) return { ok: false, error: "This share link is no longer available." };
+    if (share.ownerId === userId && opts.follow) {
+      return { ok: false, error: "That's your own playlist — no need to follow it." };
+    }
 
-  if (opts.follow) {
-    const already = (
-      await db
-        .select({ id: playlistFollows.id })
-        .from(playlistFollows)
-        .where(
-          and(
-            eq(playlistFollows.sourceCanonicalPlaylistId, share.canonicalId),
-            eq(playlistFollows.followerUserId, userId),
-            isNull(playlistFollows.detachedAt)
+    const [follow] = opts.follow
+      ? await tx
+          .select()
+          .from(playlistFollows)
+          .where(
+            and(
+              eq(playlistFollows.sourceCanonicalPlaylistId, share.canonicalId),
+              eq(playlistFollows.followerUserId, userId)
+            )
           )
-        )
-        .limit(1)
-    )[0];
-    if (!already) {
-      await db.insert(playlistFollows).values({
+          .for("update")
+      : [];
+    const canonicalPlaylistId = follow?.followerCanonicalPlaylistId ?? crypto.randomUUID();
+    if (follow && !follow.detachedAt) return { ok: true, canonicalPlaylistId };
+    if (!follow) {
+      await tx.insert(canonicalPlaylists).values({ id: canonicalPlaylistId, userId, name: share.name });
+    }
+    await copyCanonicalTracks(tx, share.canonicalId, userId, canonicalPlaylistId);
+    if (follow) {
+      await tx.update(playlistFollows).set({ detachedAt: null }).where(eq(playlistFollows.id, follow.id));
+    } else if (opts.follow) {
+      await tx.insert(playlistFollows).values({
         id: crypto.randomUUID(),
         sourceCanonicalPlaylistId: share.canonicalId,
-        followerCanonicalPlaylistId: canonicalId,
+        followerCanonicalPlaylistId: canonicalPlaylistId,
         followerUserId: userId,
       });
     }
-  }
-  return { ok: true, canonicalPlaylistId: canonicalId };
+    return { ok: true, canonicalPlaylistId };
+  });
 }
 
 export async function getFollowForOwnCanonical(userId: string, ownCanonicalId: string) {
@@ -302,22 +268,30 @@ export async function detachFollow(userId: string, ownCanonicalId: string) {
 
 /** Engine hook: pull the followed source's tracks into the follower's canonical. */
 export async function propagateFollow(db: AppDb, followerCanonicalId: string, followerUserId: string): Promise<number> {
-  const follow = (
-    await db
-      .select({
-        sourceCanonicalPlaylistId: playlistFollows.sourceCanonicalPlaylistId,
-      })
-      .from(playlistFollows)
-      .where(
-        and(
-          eq(playlistFollows.followerCanonicalPlaylistId, followerCanonicalId),
-          isNull(playlistFollows.detachedAt)
-        )
+  return db.transaction(async (tx) => {
+    const follow = await activeFollow(tx, followerCanonicalId, followerUserId);
+    if (!follow) return 0;
+    return copyCanonicalTracks(tx, follow.sourceCanonicalPlaylistId, followerUserId, followerCanonicalId);
+  });
+}
+
+async function activeFollow(tx: DbTransaction, copyId: string, userId: string) {
+  const [follow] = await tx
+    .select({
+      sourceCanonicalPlaylistId: playlistFollows.sourceCanonicalPlaylistId,
+    })
+    .from(playlistFollows)
+    .innerJoin(playlistShares, eq(playlistShares.canonicalPlaylistId, playlistFollows.sourceCanonicalPlaylistId))
+    .where(
+      and(
+        eq(playlistFollows.followerCanonicalPlaylistId, copyId),
+        eq(playlistFollows.followerUserId, userId),
+        isNull(playlistFollows.detachedAt),
+        isNull(playlistShares.revokedAt)
       )
-      .limit(1)
-  )[0];
-  if (!follow) return 0;
-  return copyCanonicalTracks(db, follow.sourceCanonicalPlaylistId, followerUserId, followerCanonicalId);
+    )
+    .for("update", { of: playlistFollows });
+  return follow;
 }
 
 // --- suggestions ---
@@ -325,23 +299,51 @@ export async function propagateFollow(db: AppDb, followerCanonicalId: string, fo
 export async function suggestTrack(
   userId: string,
   ownFollowedCanonicalId: string,
-  track: { title: string; artist: string; isrc: string | null; durationMs: number | null; provider: string | null; providerTrackId: string | null }
+  track: {
+    title: string;
+    artist: string;
+    isrc: string | null;
+    durationMs: number | null;
+    provider: string | null;
+    providerTrackId: string | null;
+  }
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const follow = await getFollowForOwnCanonical(userId, ownFollowedCanonicalId);
-  if (!follow || follow.detachedAt) return { ok: false, error: "Only followers of a shared playlist can suggest tracks." };
+  const provider = track.provider;
+  const title = track.title.trim();
+  const artist = track.artist.trim();
+  if ((provider !== "spotify" && provider !== "apple") || !title || !artist) {
+    return { ok: false, error: "Invalid track." };
+  }
   const db = await getDb();
-  await db.insert(trackSuggestions).values({
-    id: crypto.randomUUID(),
-    canonicalPlaylistId: follow.sourceCanonicalPlaylistId,
-    suggesterUserId: userId,
-    title: track.title,
-    artist: track.artist,
-    isrc: track.isrc,
-    durationMs: track.durationMs,
-    provider: track.provider,
-    providerTrackId: track.providerTrackId,
+  return db.transaction(async (tx) => {
+    const follow = await activeFollow(tx, ownFollowedCanonicalId, userId);
+    if (!follow) return { ok: false, error: "Only followers of a shared playlist can suggest tracks." };
+    const canonicalPlaylistId = follow.sourceCanonicalPlaylistId;
+    const [pending] = await tx
+      .select()
+      .from(trackSuggestions)
+      .where(
+        and(
+          eq(trackSuggestions.canonicalPlaylistId, canonicalPlaylistId),
+          eq(trackSuggestions.suggesterUserId, userId),
+          eq(trackSuggestions.title, title),
+          eq(trackSuggestions.artist, artist),
+          eq(trackSuggestions.status, "pending")
+        )
+      )
+      .limit(1);
+    if (!pending) {
+      await tx.insert(trackSuggestions).values({
+        id: crypto.randomUUID(),
+        canonicalPlaylistId,
+        suggesterUserId: userId,
+        title,
+        artist,
+        provider,
+      });
+    }
+    return { ok: true };
   });
-  return { ok: true };
 }
 
 export async function listSuggestions(ownerUserId: string, canonicalPlaylistId: string) {
@@ -379,9 +381,7 @@ export async function acceptSuggestion(
   suggestionId: string
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const db = await getDb();
-  const sug = (
-    await db.select().from(trackSuggestions).where(eq(trackSuggestions.id, suggestionId)).limit(1)
-  )[0];
+  const sug = (await db.select().from(trackSuggestions).where(eq(trackSuggestions.id, suggestionId)).limit(1))[0];
   if (!sug) return { ok: false, error: "Suggestion not found." };
   const owned = (
     await db
@@ -392,27 +392,19 @@ export async function acceptSuggestion(
   )[0];
   if (!owned) return { ok: false, error: "Not your playlist." };
 
-  // ingest with the suggester's provider mapping when available (no search needed)
-  await ingestProviderTrack(
-    db,
-    ownerUserId,
-    sug.canonicalPlaylistId,
-    (sug.provider as Provider) ?? "spotify",
-    {
-      providerTrackId: sug.providerTrackId ?? sug.id,
-      providerUri: null,
-      isrc: sug.isrc,
-      title: sug.title,
-      artist: sug.artist,
-      albumTitle: null,
-      durationMs: sug.durationMs,
-      explicit: false,
-      isLocal: false,
-      inCatalog: Boolean(sug.providerTrackId),
-    }
-  );
-  await db.update(trackSuggestions).set({ status: "accepted" }).where(eq(trackSuggestions.id, suggestionId));
-  return { ok: true };
+  const provider = sug.provider;
+  if (provider !== "spotify" && provider !== "apple") return { ok: false, error: "Invalid provider." };
+  return db.transaction(async (tx) => {
+    const [accepted] = await tx
+      .update(trackSuggestions)
+      .set({ status: "accepted" })
+      .where(and(eq(trackSuggestions.id, suggestionId), eq(trackSuggestions.status, "pending")))
+      .returning({ id: trackSuggestions.id });
+    if (!accepted) return { ok: false, error: "Suggestion already reviewed." };
+    await lockTracks(tx, ownerUserId);
+    await appendTrack(tx, ownerUserId, sug.canonicalPlaylistId, provider, { title: sug.title, artist: sug.artist });
+    return { ok: true };
+  });
 }
 
 export async function dismissSuggestion(ownerUserId: string, suggestionId: string) {

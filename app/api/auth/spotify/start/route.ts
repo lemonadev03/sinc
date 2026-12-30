@@ -5,6 +5,7 @@ import { config, getAppUrl, spotifyConfigured } from "@/lib/config";
 import { getSessionUser } from "@/lib/auth";
 
 import { SPOTIFY_STATE_COOKIE } from "@/lib/constants";
+import { SPOTIFY_SCOPES } from "@/lib/providers/spotify";
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
@@ -29,7 +30,7 @@ export async function GET(req: NextRequest) {
     response_type: "code",
     redirect_uri: config.spotify.redirectUri,
     state: `${state}.${user.id}`,
-    scope: "playlist-read-private playlist-modify-private playlist-modify-public",
+    scope: SPOTIFY_SCOPES,
     show_dialog: "false",
   });
   void req;

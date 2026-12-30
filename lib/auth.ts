@@ -1,12 +1,23 @@
-import { cookies } from "next/headers";
-import { and, eq, gt } from "drizzle-orm";
+import { cookies, headers } from "next/headers";
+import { and, eq, gt, lt } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { getDb } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { hashPassword, verifyPassword, randomToken } from "./crypto";
+import { AttemptLimiter } from "./attempt-limiter";
+import { log } from "./log";
 
 const SESSION_COOKIE = "ps_session";
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+
+/** Longest address that mail systems accept. */
+const MAX_EMAIL_LENGTH = 254;
+
+const attemptsByAccount = new AttemptLimiter(10, ATTEMPT_WINDOW_MS);
+const attemptsByAddress = new AttemptLimiter(50, ATTEMPT_WINDOW_MS);
+/** Checked for unknown emails, so the reply takes as long as for a real account. */
+let placeholderHash: Promise<string> | undefined;
 
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -17,6 +28,7 @@ export type SessionUser = { id: string; email: string };
 export async function createSession(userId: string): Promise<void> {
   const token = randomToken();
   const db = await getDb();
+  await db.delete(sessions).where(and(eq(sessions.userId, userId), lt(sessions.expiresAt, new Date())));
   await db.insert(sessions).values({
     id: hashToken(token),
     userId,
@@ -63,27 +75,55 @@ export async function requireUser(): Promise<SessionUser> {
   return user;
 }
 
+/** Database errors carry the query's values, here emails and password hashes, so they must not reach the host's logs. */
+async function withoutQueryValues<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    log.error("account query failed", { err });
+    throw new Error("account query failed");
+  }
+}
+
 export async function signUp(email: string, password: string): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
   const normalized = email.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) return { ok: false, error: "Enter a valid email address." };
+  if (normalized.length > MAX_EMAIL_LENGTH || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) return { ok: false, error: "Enter a valid email address." };
   if (password.length < 8) return { ok: false, error: "Password must be at least 8 characters." };
-  const db = await getDb();
-  const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, normalized)).limit(1);
-  if (existing.length > 0) return { ok: false, error: "An account with that email already exists." };
-  const id = crypto.randomUUID();
-  await db.insert(users).values({ id, email: normalized, passwordHash: hashPassword(password) });
-  await createSession(id);
-  return { ok: true, userId: id };
+  return withoutQueryValues(async () => {
+    const db = await getDb();
+    const taken = { ok: false, error: "An account with that email already exists." } as const;
+    const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, normalized)).limit(1);
+    if (existing.length > 0) return taken;
+    const id = crypto.randomUUID();
+    const created = await db
+      .insert(users)
+      .values({ id, email: normalized, passwordHash: await hashPassword(password) })
+      .onConflictDoNothing()
+      .returning({ id: users.id });
+    if (created.length === 0) return taken;
+    await createSession(id);
+    return { ok: true, userId: id };
+  });
 }
 
 export async function signIn(email: string, password: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const normalized = email.trim().toLowerCase();
-  const db = await getDb();
-  const rows = await db.select().from(users).where(eq(users.email, normalized)).limit(1);
-  const user = rows[0];
-  if (!user || !verifyPassword(password, user.passwordHash)) {
+  if (normalized.length > MAX_EMAIL_LENGTH) return { ok: false, error: "Invalid email or password." };
+  // Railway sets X-Real-IP to the visitor's address.
+  const address = (await headers()).get("x-real-ip") ?? "unknown";
+  const account = `${address} ${normalized}`;
+  if (!attemptsByAddress.take(address) || !attemptsByAccount.take(account)) {
+    return { ok: false, error: "There were too many attempts to log in. Please wait 15 minutes and try again." };
+  }
+  const [user] = await withoutQueryValues(async () =>
+    (await getDb()).select().from(users).where(eq(users.email, normalized)).limit(1)
+  );
+  placeholderHash ??= hashPassword(randomToken());
+  const matches = await verifyPassword(password, user?.passwordHash ?? (await placeholderHash));
+  if (!user || !matches) {
     return { ok: false, error: "Invalid email or password." };
   }
+  attemptsByAccount.clear(account);
   await createSession(user.id);
   return { ok: true };
 }

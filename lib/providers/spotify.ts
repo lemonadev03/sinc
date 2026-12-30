@@ -1,4 +1,5 @@
-import { MAX_PLAYLIST_ITEMS, providerFetchJson } from "./http";
+import type { AppDb } from "@/db";
+import { pages, ServiceError, providerFetchJson } from "./http";
 import {
   IncompletePlaylistError,
   type CreatePlaylistInput,
@@ -7,13 +8,14 @@ import {
   type ProviderTrack,
   type TrackResolution,
 } from "./types";
-import { normalizeArtist, normalizeIsrc, normalizeTitle, durationsClose } from "../normalize";
+import { metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
 
 const API = "https://api.spotify.com/v1";
 const ACCOUNTS = "https://accounts.spotify.com/api/token";
 
 export const SPOTIFY_SCOPES = [
   "playlist-read-private",
+  "playlist-read-collaborative",
   "playlist-modify-private",
   "playlist-modify-public",
 ].join(" ");
@@ -21,59 +23,29 @@ export const SPOTIFY_SCOPES = [
 // --- token exchange helpers (used by the OAuth callback route) ---
 
 export async function exchangeSpotifyCode(code: string, redirectUri: string, clientId: string, clientSecret: string) {
-  const res = await fetch(ACCOUNTS, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Authorization: "Basic " + Buffer.from(`${clientId}:${clientSecret}`).toString("base64"),
-    },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: redirectUri,
-    }),
-    cache: "no-store",
-  });
-  const json = (await res.json()) as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-    error?: string;
-  };
-  if (!res.ok || !json.access_token) {
-    throw new Error(`spotify token exchange failed: ${res.status} ${json.error ?? ""}`);
-  }
-  return {
-    accessToken: json.access_token,
-    refreshToken: json.refresh_token, // may be absent on re-auth; keep old one
-    expiresInSeconds: json.expires_in ?? 3600,
-  };
+  return tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri }, clientId, clientSecret);
 }
 
-export async function refreshSpotifyToken(refreshToken: string, clientId: string, clientSecret: string) {
-  const res = await fetch(ACCOUNTS, {
+export async function refreshSpotifyToken(refreshToken: string, clientId: string, clientSecret: string, db?: AppDb) {
+  const result = await tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken }, clientId, clientSecret, db);
+  return { ...result, refreshToken: result.refreshToken ?? refreshToken };
+}
+
+async function tokenRequest(params: Record<string, string>, clientId: string, clientSecret: string, db?: AppDb) {
+  const json = await providerFetchJson<{ access_token?: string; refresh_token?: string; expires_in?: number }>("spotify", ACCOUNTS, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Authorization: "Basic " + Buffer.from(`${clientId}:${clientSecret}`).toString("base64"),
     },
-    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken }),
-    cache: "no-store",
-  });
-  const json = (await res.json()) as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-    error?: string;
-  };
-  if (!res.ok || !json.access_token) {
-    const err = new Error(`spotify refresh failed: ${res.status} ${json.error ?? ""}`);
-    (err as Error & { status?: number }).status = res.status;
-    throw err;
+    body: new URLSearchParams(params),
+  }, db);
+  if (!json?.access_token || typeof json.access_token !== "string") {
+    throw new ServiceError("spotify", "token", 200, "invalid_response");
   }
   return {
     accessToken: json.access_token,
-    refreshToken: json.refresh_token ?? refreshToken,
+    refreshToken: json.refresh_token || undefined,
     expiresInSeconds: json.expires_in ?? 3600,
   };
 }
@@ -99,6 +71,7 @@ type SpTrack = {
   name: string | null;
   type: string;
   is_local?: boolean;
+  is_playable?: boolean;
   explicit?: boolean;
   duration_ms?: number;
   artists?: { name: string }[];
@@ -114,51 +87,61 @@ export class SpotifyAdapter implements MusicProviderAdapter {
   readonly provider = "spotify" as const;
 
   constructor(
-    private getAccessToken: () => Promise<string>,
+    private getAccessToken: (rejected?: string) => Promise<string>,
     private myExternalId: string | null
   ) {}
 
   private async api<T>(path: string, init?: RequestInit): Promise<T> {
-    const token = await this.getAccessToken();
-    return providerFetchJson<T>("spotify", `${API}${path}`, {
-      ...init,
-      headers: { Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) },
-    });
+    let token = await this.getAccessToken();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await providerFetchJson<T>("spotify", path.startsWith("/") ? API + path : path, {
+          ...init,
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch (err) {
+        // Withdrawn access fails the token refresh with invalid_grant. A second
+        // 401 on a fresh token is a fault at Spotify, not a reason to reconnect.
+        if (!(err instanceof ServiceError) || err.status !== 401 || attempt) throw err;
+        token = await this.getAccessToken(token);
+      }
+    }
   }
 
   async listPlaylists(): Promise<ProviderPlaylist[]> {
     const out: ProviderPlaylist[] = [];
-    let offset = 0;
-    for (;;) {
-      const page = await this.api<{ items: SpPlaylist[] }>(`/me/playlists?limit=50&offset=${offset}`);
+    let next: string | null | undefined = API + "/me/playlists?limit=50&offset=0";
+    const pageUrl = pages("spotify", next);
+    while (next) {
+      const page: { items: SpPlaylist[]; next?: string | null } = await this.api(pageUrl(next, out.length));
+      next = page.next;
       for (const p of page.items ?? []) {
         out.push({
           providerPlaylistId: p.id,
           name: p.name,
           externalUrl: p.external_urls?.spotify ?? null,
-          editable: p.owner?.id != null && p.owner.id === this.myExternalId,
+          editable: p.collaborative === true || (p.owner?.id != null && p.owner.id === this.myExternalId),
           ownerExternalId: p.owner?.id ?? null,
           providerRevision: p.snapshot_id ?? null,
           trackCount: p.items?.total ?? p.tracks?.total ?? 0,
         });
       }
-      if ((page.items ?? []).length < 50 || out.length > 10_000) break;
-      offset += 50;
     }
     return out;
   }
 
   async getPlaylistItems(playlistId: string): Promise<ProviderTrack[]> {
     const out: ProviderTrack[] = [];
-    let offset = 0;
     let received = 0;
     let expected: number | null = null;
-    for (;;) {
-      const page = await this.api<{ items: SpPlaylistItemEntry[]; total?: number }>(
-        `/playlists/${encodeURIComponent(playlistId)}/items?limit=100&offset=${offset}`
-      );
+    let next: string | null | undefined = `${API}/playlists/${encodeURIComponent(playlistId)}/items?limit=100&offset=0`;
+    const pageUrl = pages("spotify", next);
+    while (next) {
+      const page: { items: SpPlaylistItemEntry[]; total?: number; next?: string | null } = await this.api(pageUrl(next, received));
+      next = page.next;
+      if (!Array.isArray(page.items)) throw new ServiceError("spotify", "GET", 200, "invalid_page");
       received += (page.items ?? []).length;
-      expected = page.total ?? expected;
+      expected = expected ?? page.total ?? null;
       for (const entry of page.items ?? []) {
         const track = entry.item ?? entry.track; // `item` is current; `track` deprecated
         if (!track || track.type !== "track" || !track.id) continue; // episodes, removed tracks
@@ -175,8 +158,6 @@ export class SpotifyAdapter implements MusicProviderAdapter {
           inCatalog: !track.is_local,
         });
       }
-      if ((page.items ?? []).length < 100 || received > MAX_PLAYLIST_ITEMS) break;
-      offset += 100;
     }
     // Acting on a partial read would re-add every song it left out.
     if (expected !== null && received !== expected) {
@@ -220,54 +201,34 @@ export class SpotifyAdapter implements MusicProviderAdapter {
     durationMs: number | null;
     explicitHint?: boolean;
   }): Promise<TrackResolution> {
-    const qTitle = canonical.title.replace(/["\\]/g, " ").trim();
-    const qArtist = canonical.artist.replace(/["\\]/g, " ").trim();
-    if (!qTitle || !qArtist) return { status: "unmatched", reason: "missing title/artist" };
-    const search = await this.api<{ tracks: { items: SpTrack[] } }>(
-      `/search?type=track&limit=10&q=${encodeURIComponent(`track:"${qTitle}" artist:"${qArtist}"`)}`
-    );
-    const candidates = search.tracks?.items ?? [];
-    if (candidates.length === 0) return { status: "unmatched", reason: "no search results" };
-
     const isrc = normalizeIsrc(canonical.isrc);
+    const search = async (query: string) => {
+      const result = await this.api<{ tracks: { items: SpTrack[] } }>(
+        `/search?type=track&limit=10&q=${encodeURIComponent(query)}`
+      );
+      return (result.tracks?.items ?? []).filter((t) =>
+        t.id && !t.is_local && t.is_playable !== false && (!t.type || t.type === "track")
+        && (canonical.explicitHint == null || canonical.explicitHint === (t.explicit ?? false))
+      );
+    };
     if (isrc) {
-      const byIsrc = candidates.find((t) => normalizeIsrc(t.external_ids?.isrc) === isrc);
-      if (byIsrc?.id) {
-        return {
-          status: "matched",
-          providerTrackId: byIsrc.id,
-          providerUri: byIsrc.uri,
-          matchMethod: "isrc",
-          confidence: 95,
-        };
+      const exact = (await search(`isrc:${isrc}`)).find((t) => normalizeIsrc(t.external_ids?.isrc) === isrc);
+      if (exact?.id) {
+        return { status: "matched", providerTrackId: exact.id, providerUri: exact.uri, matchMethod: "isrc", confidence: 95 };
       }
     }
 
-    const nTitle = normalizeTitle(canonical.title);
-    const nArtist = normalizeArtist(canonical.artist);
-    const scored = candidates
-      .filter((t) => t.id && t.name)
-      .map((t) => {
-        let score = 0;
-        if (normalizeTitle(t.name ?? "") === nTitle && normalizeArtist(t.artists?.[0]?.name ?? "") === nArtist) {
-          score = 70;
-          if (durationsClose(t.duration_ms ?? null, canonical.durationMs)) score += 10;
-          if ((t.explicit ?? false) === (canonical.explicitHint ?? false)) score += 5;
-        }
-        return { t, score };
-      })
-      .filter((s) => s.score > 0)
-      .sort((a, b) => b.score - a.score);
-
-    const best = scored[0];
-    if (best && best.t.id && best.score >= 70) {
-      return {
-        status: "matched",
-        providerTrackId: best.t.id,
-        providerUri: best.t.uri,
-        matchMethod: "metadata",
-        confidence: Math.min(best.score, 95),
-      };
+    const title = canonical.title.replace(/["\\]/g, " ").trim();
+    const artist = primaryCredit(canonical.artist).replace(/["\\]/g, " ").trim();
+    if (!title || !artist) return { status: "unmatched", reason: "missing title/artist" };
+    const results = await search(`track:"${title}" artist:"${artist}"`);
+    const best = results.find((t) => metadataMatches(canonical, {
+      title: t.name ?? "",
+      artist: t.artists?.[0]?.name ?? "",
+      durationMs: t.duration_ms,
+    }));
+    if (best?.id) {
+      return { status: "matched", providerTrackId: best.id, providerUri: best.uri, matchMethod: "metadata", confidence: 80 };
     }
     return { status: "unmatched", reason: "no confident metadata match" };
   }

@@ -24,7 +24,13 @@ export const config = {
     };
   },
   get encryptionKey() {
-    return str("ENCRYPTION_KEY") ?? "dev-only-insecure-encryption-key-change-me";
+    const key = str("ENCRYPTION_KEY");
+    if (key) return key;
+    // The fallback is public. The worker runs on Railway without NODE_ENV, so both are checked.
+    if (process.env.NODE_ENV === "production" || process.env.RAILWAY_ENVIRONMENT_ID) {
+      throw new Error("ENCRYPTION_KEY is not configured");
+    }
+    return "dev-only-insecure-encryption-key-change-me";
   },
   get cronSecret() {
     return str("CRON_SECRET");

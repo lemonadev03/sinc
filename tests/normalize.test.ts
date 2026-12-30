@@ -33,3 +33,16 @@ describe("track identity normalization", () => {
     expect(durationsClose(null, 200_000)).toBe(true);
   });
 });
+
+it("preserves names, folds accents and apostrophes, and keeps version labels", () => {
+  for (const name of ["Daft Punk", "Taylor Swift & Bon Iver", "With Confidence"]) {
+    expect(normalizeArtist(name)).toBe(name.toLowerCase());
+  }
+  expect(normalizeTitle("Stereo Love")).toBe("stereo love");
+  expect(normalizeTitle("Clean")).toBe("clean");
+  expect(normalizeTitle("Señorita")).toBe(normalizeTitle("Senorita"));
+  expect(normalizeTitle("Sa'yo")).toBe(normalizeTitle("Sayo"));
+  for (const version of ["Live", "Club Remix", "Acoustic", "Radio Edit", "Taylor’s Version", "2025 Version"]) {
+    expect(normalizeTitle(`Original - ${version}`)).not.toBe("original");
+  }
+});
