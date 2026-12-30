@@ -139,7 +139,9 @@ async function loadPlacements(db: AppDb, provider: Provider, providerPlaylistRow
   const placedIds = new Set<string>();
   const sendingIds = new Set<string>();
   for (const r of rows) {
-    for (const id of [r.sentTrackId, r.mappedTrackId]) if (id) (r.status === "placed" ? placedIds : sendingIds).add(id);
+    // What was sent counts, even if the song's mapping has changed since.
+    const id = r.sentTrackId ?? r.mappedTrackId;
+    if (id) (r.status === "placed" ? placedIds : sendingIds).add(id);
   }
   return { bySong: new Map(rows.map((r) => [r.canonicalTrackId, r])), placedIds, sendingIds };
 }
@@ -259,6 +261,7 @@ async function reserve(
         and(
           eq(playlistPlacements.providerPlaylistId, providerPlaylistRowId),
           eq(playlistPlacements.canonicalTrackId, r.canonicalTrackId),
+          eq(playlistPlacements.providerTrackId, r.providerTrackId),
           eq(playlistPlacements.status, "sending"),
           eq(playlistPlacements.attempts, r.attempts)
         )
@@ -473,7 +476,8 @@ export async function syncCanonicalPlaylist(
           if (attempts >= MAX_ADD_ATTEMPTS || Date.now() - placement.updatedAt.getTime() < waitMs) continue;
         }
 
-        let providerTrackId = mappings.get(row.canonicalTrackId);
+        // A retry sends the same ID as the first attempt.
+        let providerTrackId = placement?.sentTrackId ?? mappings.get(row.canonicalTrackId);
         if (!providerTrackId || isAppleLibraryId(provider, providerTrackId)) {
           if (lookupsStopped || lookedUp.has(row.canonicalTrackId)) continue;
           let resolution;

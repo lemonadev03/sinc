@@ -223,6 +223,20 @@ describe("never adds the same song twice", () => {
     expect(sent.filter((id) => id === "amT")).toHaveLength(2);
   });
 
+  it("retries the ID it first sent, even if the song's mapping changed", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    const sent: string[] = [];
+    apple.addTracks = async (_id, ids) => {
+      sent.push(...ids);
+      throw new Error("[apple] 500");
+    };
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    await db.update(schema.trackMappings).set({ providerTrackId: "amOther" }).where(eq(schema.trackMappings.providerTrackId, "am1"));
+    await db.update(schema.playlistPlacements).set({ updatedAt: new Date(0) });
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(sent).toEqual(["am1", "am1"]);
+  });
+
   it("remembers songs read from a playlist even if the run stops before adding", async () => {
     const { db, userId, canonicalId, spotify, apple, amRow } = await setupPair();
     apple.resolveTrack = async () => {

@@ -109,7 +109,9 @@ export async function upsertTrackMapping(
       .limit(1)
   )[0];
   if (existing) {
-    if (existing.providerTrackId !== providerTrackId) {
+    // Only an Apple library ID ("i.…") is replaced: a catalog ID may have been
+    // saved by another run since the caller looked.
+    if (existing.providerTrackId.startsWith("i.") && existing.providerTrackId !== providerTrackId) {
       await db
         .update(trackMappings)
         .set({ providerTrackId, providerUri, matchMethod, confidence })
