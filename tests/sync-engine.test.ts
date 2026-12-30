@@ -4,7 +4,7 @@ import * as schema from "@/db/schema";
 import { makeTestDb, seedUser, seedConnection, seedProviderPlaylist, seedCanonicalGroup, FakeAdapter, track } from "./helpers";
 import { syncCanonicalPlaylist, syncAllEnabled } from "@/lib/sync/engine";
 import { ProviderRateLimitError } from "@/lib/providers/types";
-import { refreshProviderPlaylists } from "@/lib/sync/groups";
+import { disconnectProvider, refreshProviderPlaylists } from "@/lib/sync/groups";
 
 async function setupPair() {
   const db = await makeTestDb();
@@ -193,6 +193,86 @@ describe("never adds the same song twice", () => {
     await Promise.allSettled([canonicalId, second].map((id) => syncCanonicalPlaylist(userId, id, "cron", { spotify, apple }, db)));
     expect(apple.addedCalls.flatMap((c) => c.trackIds)).toEqual(["am1"]);
     expect(spotify.addedCalls.flatMap((c) => c.trackIds)).toEqual(["sp3"]);
+  });
+
+  it("sends a catalog song once when two saved songs stand for it", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    // the same recording under two ISRCs and different lengths; Apple has one entry for both
+    const a = track({ providerTrackId: "spA", isrc: "FFF000000001", title: "Twin", artist: "Artist T", durationMs: 200_000 });
+    const b = track({ providerTrackId: "spB", isrc: "FFF000000002", title: "Twin", artist: "Artist T", durationMs: 220_000 });
+    spotify.playlists.get("sp-pl-1")!.items.push(a, b);
+    const resolve = apple.resolveTrack.bind(apple);
+    apple.resolveTrack = async (row) =>
+      row.title === "Twin"
+        ? { status: "matched", providerTrackId: "amT", providerUri: null, confidence: 100, matchMethod: "isrc" }
+        : resolve(row);
+    const sent: string[] = [];
+    let fail = true;
+    apple.addTracks = async (_id, ids) => {
+      sent.push(...ids);
+      if (fail) throw new Error("[apple] 500");
+    };
+    for (let i = 0; i < 3; i++) await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(sent.filter((id) => id === "amT")).toHaveLength(1);
+
+    // the retry goes through, and an empty read afterwards doesn't bring in the twin
+    fail = false;
+    await db.update(schema.playlistPlacements).set({ updatedAt: new Date(0) });
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(sent.filter((id) => id === "amT")).toHaveLength(2);
+  });
+
+  it("remembers songs read from a playlist even if the run stops before adding", async () => {
+    const { db, userId, canonicalId, spotify, apple, amRow } = await setupPair();
+    apple.resolveTrack = async () => {
+      throw new Error("stopped");
+    };
+    spotify.failFetch = true;
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    const rows = await db.select().from(schema.playlistPlacements).where(eq(schema.playlistPlacements.providerPlaylistId, amRow));
+    expect(rows.map((r) => r.status)).toEqual(["placed"]);
+  });
+
+  it("sends nothing once another run has taken over", async () => {
+    const taken = await setupPair();
+    const resolve = taken.apple.resolveTrack.bind(taken.apple);
+    taken.apple.resolveTrack = async (row) => {
+      await taken.db.update(schema.canonicalPlaylists).set({ lastSyncStartedAt: new Date(Date.now() + 1000) });
+      return resolve(row);
+    };
+    const stale = await syncCanonicalPlaylist(taken.userId, taken.canonicalId, "cron", { spotify: taken.spotify, apple: taken.apple }, taken.db);
+    expect(stale.errorSummary).toContain("took over");
+    expect(taken.apple.addedCalls).toHaveLength(0);
+  });
+
+  it("a failed lookup does not hold back songs that need no lookup", async () => {
+    const { db, userId, canonicalId, spotify, apple } = await setupPair();
+    const known = track({ providerTrackId: "sp5", isrc: "GGG000000005", title: "Mapped", artist: "Artist M" });
+    spotify.playlists.get("sp-pl-1")!.items.push(known);
+    apple.resolveTrack = async () => {
+      throw new Error("[apple] rate limited");
+    };
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    const [row] = await db.select().from(schema.canonicalTracks).where(eq(schema.canonicalTracks.isrc, "GGG000000005"));
+    await db.insert(schema.trackMappings).values({
+      id: crypto.randomUUID(),
+      canonicalTrackId: row.id,
+      provider: "apple",
+      providerTrackId: "am5",
+      matchMethod: "isrc",
+      confidence: 100,
+    });
+    await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
+    expect(apple.addedCalls.flatMap((c) => c.trackIds)).toEqual(["am5"]);
+  });
+
+  it("disconnecting a service pauses the playlists that use it", async () => {
+    const { db, userId, canonicalId } = await setupPair();
+    await db.update(schema.canonicalPlaylists).set({ syncEnabled: true });
+    await disconnectProvider(db, userId, "apple");
+    const [row] = await db.select().from(schema.canonicalPlaylists).where(eq(schema.canonicalPlaylists.id, canonicalId));
+    expect(row.syncEnabled).toBe(false);
   });
 
   it("clears an unmatched song once it is found and added", async () => {

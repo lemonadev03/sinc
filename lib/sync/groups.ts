@@ -303,3 +303,34 @@ export async function createMirrorForCanonical(
   await syncCanonicalPlaylist(userId, canonicalPlaylistId, "manual", freshAdapters, db);
   return { ok: true, canonicalPlaylistId };
 }
+
+/**
+ * Remove a music connection and pause the playlists that used it. The affected
+ * playlists are looked up first, because their links are deleted with the connection.
+ */
+export async function disconnectProvider(db: AppDb, userId: string, provider: Provider): Promise<void> {
+  await db.transaction(async (tx) => {
+    const links = await tx
+      .select({ id: playlistLinks.canonicalPlaylistId })
+      .from(playlistLinks)
+      .innerJoin(providerPlaylists, eq(providerPlaylists.id, playlistLinks.providerPlaylistId))
+      .where(and(eq(providerPlaylists.userId, userId), eq(providerPlaylists.provider, provider)));
+    if (links.length > 0) {
+      await tx
+        .update(canonicalPlaylists)
+        .set({ syncEnabled: false })
+        .where(
+          and(
+            eq(canonicalPlaylists.userId, userId),
+            inArray(
+              canonicalPlaylists.id,
+              links.map((l) => l.id)
+            )
+          )
+        );
+    }
+    await tx
+      .delete(musicConnections)
+      .where(and(eq(musicConnections.userId, userId), eq(musicConnections.provider, provider)));
+  });
+}

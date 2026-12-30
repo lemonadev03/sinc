@@ -191,6 +191,8 @@ export const playlistPlacements = pgTable(
     canonicalTrackId: text("canonical_track_id")
       .notNull()
       .references(() => canonicalTracks.id, { onDelete: "cascade" }),
+    // Set when sinc sends the song. Unique, so two saved entries for one catalog song can't both be sent.
+    providerTrackId: text("provider_track_id"),
     // sending: the add was started and its result is unknown | placed: seen there, or the add succeeded
     status: text("status").notNull(),
     attempts: integer("attempts").notNull().default(0),
@@ -199,6 +201,7 @@ export const playlistPlacements = pgTable(
   (t) => [
     primaryKey({ columns: [t.providerPlaylistId, t.canonicalTrackId] }),
     index("playlist_placements_track_idx").on(t.canonicalTrackId),
+    uniqueIndex("playlist_placements_provider_track_idx").on(t.providerPlaylistId, t.providerTrackId),
   ]
 );
 

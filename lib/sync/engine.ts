@@ -15,7 +15,7 @@ import {
 import { log } from "../log";
 import { ProviderRateLimitError, type MusicProviderAdapter, type Provider, type ProviderTrack } from "../providers/types";
 import { ingestProviderTrack, upsertTrackMapping } from "./tracks";
-import { SongIndex } from "../normalize";
+import { SongIndex, type SongIdentity } from "../normalize";
 import { getAdaptersForUser } from "../providers";
 import { propagateFollow } from "../sharing";
 
@@ -104,13 +104,13 @@ function loadCanonicalRows(db: AppDb, canonicalPlaylistId: string) {
     .orderBy(canonicalPlaylistTracks.position);
 }
 
-/** Provider track IDs by canonical track. */
-async function loadMappings(db: AppDb, provider: Provider, canonicalTrackIds: string[]): Promise<Map<string, string>> {
-  if (canonicalTrackIds.length === 0) return new Map();
+/** Provider track IDs by canonical track, for the songs of one playlist. */
+async function loadMappings(db: AppDb, provider: Provider, canonicalPlaylistId: string): Promise<Map<string, string>> {
   const mappings = await db
     .select({ canonicalTrackId: trackMappings.canonicalTrackId, providerTrackId: trackMappings.providerTrackId })
     .from(trackMappings)
-    .where(and(eq(trackMappings.provider, provider), inArray(trackMappings.canonicalTrackId, canonicalTrackIds)));
+    .innerJoin(canonicalPlaylistTracks, eq(canonicalPlaylistTracks.canonicalTrackId, trackMappings.canonicalTrackId))
+    .where(and(eq(trackMappings.provider, provider), eq(canonicalPlaylistTracks.canonicalPlaylistId, canonicalPlaylistId)));
   return new Map(mappings.map((m) => [m.canonicalTrackId, m.providerTrackId]));
 }
 
@@ -119,20 +119,54 @@ function isAppleLibraryId(provider: Provider, providerTrackId: string): boolean 
   return provider === "apple" && providerTrackId.startsWith("i.");
 }
 
-async function loadPlacements(db: AppDb, providerPlaylistRowId: string) {
+/** What is recorded for a playlist: by song, and which provider track IDs are taken. */
+async function loadPlacements(db: AppDb, provider: Provider, providerPlaylistRowId: string) {
   const rows = await db
-    .select()
+    .select({
+      canonicalTrackId: playlistPlacements.canonicalTrackId,
+      status: playlistPlacements.status,
+      attempts: playlistPlacements.attempts,
+      updatedAt: playlistPlacements.updatedAt,
+      sentTrackId: playlistPlacements.providerTrackId,
+      mappedTrackId: trackMappings.providerTrackId,
+    })
     .from(playlistPlacements)
+    .leftJoin(
+      trackMappings,
+      and(eq(trackMappings.canonicalTrackId, playlistPlacements.canonicalTrackId), eq(trackMappings.provider, provider))
+    )
     .where(eq(playlistPlacements.providerPlaylistId, providerPlaylistRowId));
-  return new Map(rows.map((r) => [r.canonicalTrackId, r]));
+  const placedIds = new Set<string>();
+  const sendingIds = new Set<string>();
+  for (const r of rows) {
+    for (const id of [r.sentTrackId, r.mappedTrackId]) if (id) (r.status === "placed" ? placedIds : sendingIds).add(id);
+  }
+  return { bySong: new Map(rows.map((r) => [r.canonicalTrackId, r])), placedIds, sendingIds };
 }
 
-/** Record songs as being in the playlist, and close their open "unmatched" entries. */
-async function markPlaced(
-  db: AppDb,
-  link: { canonicalPlaylistId: string; providerPlaylistRowId: string; provider: Provider },
-  canonicalTrackIds: string[]
-): Promise<void> {
+/**
+ * Split songs into those in the playlist now and the rest. A song is present if
+ * its mapped ID is there, or if any entry is the same song under another ID.
+ */
+function splitByPresence<T extends SongIdentity & { canonicalTrackId: string }>(
+  rows: T[],
+  items: ProviderTrack[],
+  mappings: Map<string, string>
+): { present: string[]; missing: T[] } {
+  const currentIds = new Set(items.map((i) => i.providerTrackId));
+  const currentSongs = new SongIndex(items);
+  const present: string[] = [];
+  const missing: T[] = [];
+  for (const row of rows) {
+    const mappedId = mappings.get(row.canonicalTrackId);
+    if ((mappedId && currentIds.has(mappedId)) || currentSongs.find(row)) present.push(row.canonicalTrackId);
+    else missing.push(row);
+  }
+  return { present, missing };
+}
+
+/** Record songs as being in the playlist. */
+async function markPlaced(db: AppDb, providerPlaylistRowId: string, canonicalTrackIds: string[]): Promise<void> {
   const updatedAt = new Date();
   for (let i = 0; i < canonicalTrackIds.length; i += 1000) {
     const ids = canonicalTrackIds.slice(i, i + 1000);
@@ -140,7 +174,7 @@ async function markPlaced(
       .insert(playlistPlacements)
       .values(
         ids.map((canonicalTrackId) => ({
-          providerPlaylistId: link.providerPlaylistRowId,
+          providerPlaylistId: providerPlaylistRowId,
           canonicalTrackId,
           status: "placed",
           updatedAt,
@@ -150,18 +184,42 @@ async function markPlaced(
         target: [playlistPlacements.providerPlaylistId, playlistPlacements.canonicalTrackId],
         set: { status: "placed", updatedAt },
       });
-    await db
-      .update(unmatchedTracks)
-      .set({ status: "resolved" })
-      .where(
-        and(
-          eq(unmatchedTracks.canonicalPlaylistId, link.canonicalPlaylistId),
-          eq(unmatchedTracks.status, "open"),
-          inArray(unmatchedTracks.canonicalTrackId, ids),
-          like(unmatchedTracks.reason, `%${link.provider}%`)
-        )
-      );
   }
+}
+
+/** Close "unmatched" entries of songs that are in the playlist after all. */
+async function resolveUnmatched(
+  db: AppDb,
+  canonicalPlaylistId: string,
+  provider: Provider,
+  providerPlaylistRowId: string
+): Promise<void> {
+  await db
+    .update(unmatchedTracks)
+    .set({ status: "resolved" })
+    .where(
+      and(
+        eq(unmatchedTracks.canonicalPlaylistId, canonicalPlaylistId),
+        eq(unmatchedTracks.status, "open"),
+        like(unmatchedTracks.reason, `%${provider}%`),
+        inArray(
+          unmatchedTracks.canonicalTrackId,
+          db
+            .select({ id: playlistPlacements.canonicalTrackId })
+            .from(playlistPlacements)
+            .where(and(eq(playlistPlacements.providerPlaylistId, providerPlaylistRowId), eq(playlistPlacements.status, "placed")))
+        )
+      )
+    );
+}
+
+/** Stop a run that was taken over as stale: its reads are old, so it must not send anything. */
+async function assertStillClaimed(db: AppDb, canonicalPlaylistId: string, claimed: Date): Promise<void> {
+  const [row] = await db
+    .select({ startedAt: canonicalPlaylists.lastSyncStartedAt })
+    .from(canonicalPlaylists)
+    .where(eq(canonicalPlaylists.id, canonicalPlaylistId));
+  if (row?.startedAt?.getTime() !== claimed.getTime()) throw new Error("another sync took over this playlist");
 }
 
 /**
@@ -171,7 +229,7 @@ async function markPlaced(
 async function reserve(
   db: AppDb,
   providerPlaylistRowId: string,
-  rows: { canonicalTrackId: string; attempts: number }[]
+  rows: { canonicalTrackId: string; providerTrackId: string; attempts: number }[]
 ): Promise<Set<string>> {
   const updatedAt = new Date();
   const reserved = new Set<string>();
@@ -183,6 +241,7 @@ async function reserve(
         first.map((r) => ({
           providerPlaylistId: providerPlaylistRowId,
           canonicalTrackId: r.canonicalTrackId,
+          providerTrackId: r.providerTrackId,
           status: "sending",
           attempts: 1,
           updatedAt,
@@ -311,11 +370,7 @@ export async function syncCanonicalPlaylist(
       try {
         const items = await adapter.getPlaylistItems(link.providerPlaylistId);
         currentItemsByLink.set(link.ppRowId, items);
-        const mappings = await loadMappings(
-          db,
-          provider,
-          knownRows.map((r) => r.canonicalTrackId)
-        );
+        const mappings = await loadMappings(db, provider, canonicalPlaylistId);
         const mappedIds = new Set(mappings.values());
         for (const item of items) {
           if (item.isLocal) {
@@ -338,13 +393,28 @@ export async function syncCanonicalPlaylist(
             }
             continue;
           }
-          const { inserted, canonicalTrackId } = await ingestProviderTrack(db, userId, canonicalPlaylistId, provider, item);
+          // Saved together, so a run cut short can't leave a song known but not
+          // recorded as already being in this playlist.
+          const { inserted, canonicalTrackId } = await db.transaction(async (tx) => {
+            const txDb = tx as unknown as AppDb;
+            const result = await ingestProviderTrack(txDb, userId, canonicalPlaylistId, provider, item);
+            await markPlaced(txDb, link.ppRowId, [result.canonicalTrackId]);
+            return result;
+          });
           if (inserted) outcome.ingestedCount += 1;
           const added = { ...item, canonicalTrackId, firstSeenProvider: provider };
           knownRows.push(added);
           knownSongs.add(added);
+          mappings.set(canonicalTrackId, item.providerTrackId);
           mappedIds.add(item.providerTrackId);
         }
+        const { bySong } = await loadPlacements(db, provider, link.ppRowId);
+        const { present } = splitByPresence(knownRows, items, mappings);
+        await markPlaced(
+          db,
+          link.ppRowId,
+          present.filter((id) => bySong.get(id)?.status !== "placed")
+        );
       } catch (err) {
         errors.push(`${provider} fetch failed: ${summarizeError(err)}`);
         await maybeMarkDeleted(db, link.ppRowId, err);
@@ -377,28 +447,14 @@ export async function syncCanonicalPlaylist(
       }
 
       const currentIds = new Set(items.map((i) => i.providerTrackId));
-      const currentSongs = new SongIndex(items);
-      const mappings = await loadMappings(
-        db,
-        provider,
-        canonicalRows.map((r) => r.canonicalTrackId)
-      );
+      const mappings = await loadMappings(db, provider, canonicalPlaylistId);
 
-      // A song is present if its mapped ID is in the playlist, or if any entry is
-      // the same song under another ID.
-      const placements = await loadPlacements(db, link.ppRowId);
-      const target = { canonicalPlaylistId, providerPlaylistRowId: link.ppRowId, provider };
-      const present: string[] = [];
-      const missing: typeof canonicalRows = [];
-      for (const row of canonicalRows) {
-        const mappedId = mappings.get(row.canonicalTrackId);
-        if ((mappedId && currentIds.has(mappedId)) || currentSongs.find(row)) present.push(row.canonicalTrackId);
-        else missing.push(row);
-      }
+      const placements = await loadPlacements(db, provider, link.ppRowId);
+      const { present, missing } = splitByPresence(canonicalRows, items, mappings);
       await markPlaced(
         db,
-        target,
-        present.filter((id) => placements.get(id)?.status !== "placed")
+        link.ppRowId,
+        present.filter((id) => placements.bySong.get(id)?.status !== "placed")
       );
       await saveCount(items.length);
 
@@ -406,8 +462,9 @@ export async function syncCanonicalPlaylist(
       type Candidate = { providerTrackId: string; canonicalTrackId: string; attempts: number; firstSeenProvider: string };
       const toAdd = new Map<string, Candidate>();
       const toRetry: Candidate[] = [];
+      let lookupsStopped = false;
       for (const row of missing) {
-        const placement = placements.get(row.canonicalTrackId);
+        const placement = placements.bySong.get(row.canonicalTrackId);
         // It was there before: either this read left it out, or it was removed on purpose.
         if (placement?.status === "placed") continue;
         const attempts = placement?.attempts ?? 0;
@@ -418,15 +475,16 @@ export async function syncCanonicalPlaylist(
 
         let providerTrackId = mappings.get(row.canonicalTrackId);
         if (!providerTrackId || isAppleLibraryId(provider, providerTrackId)) {
-          if (lookedUp.has(row.canonicalTrackId)) continue;
+          if (lookupsStopped || lookedUp.has(row.canonicalTrackId)) continue;
           let resolution;
           try {
             resolution = await adapter.resolveTrack(row);
           } catch (err) {
-            // Stop looking songs up here, but still add what is already resolved
-            // and let the other provider have its turn.
+            // Stop looking songs up here, but still add the ones that need no
+            // lookup and let the other provider have its turn.
             errors.push(`${provider} lookup failed: ${summarizeError(err)}`);
-            break;
+            lookupsStopped = true;
+            continue;
           }
           if (resolution.status !== "matched") {
             await recordUnmatched(
@@ -450,12 +508,13 @@ export async function syncCanonicalPlaylist(
             resolution.confidence
           );
         }
-        // Another song in the list already stands for this catalog entry.
         if (currentIds.has(providerTrackId)) {
-          await markPlaced(db, target, [row.canonicalTrackId]);
+          await markPlaced(db, link.ppRowId, [row.canonicalTrackId]);
           continue;
         }
-        if (toAdd.has(providerTrackId)) continue;
+        // Another saved entry already stands for this catalog song.
+        if (placements.placedIds.has(providerTrackId) || toAdd.has(providerTrackId)) continue;
+        if (attempts === 0 && placements.sendingIds.has(providerTrackId)) continue;
         const candidate = { providerTrackId, canonicalTrackId: row.canonicalTrackId, attempts, firstSeenProvider: row.firstSeenProvider };
         if (attempts > 0) toRetry.push(candidate);
         else toAdd.set(providerTrackId, candidate);
@@ -467,6 +526,7 @@ export async function syncCanonicalPlaylist(
 
       let added = 0;
       for (const candidates of batches) {
+        await assertStillClaimed(db, canonicalPlaylistId, claimed);
         const reserved = await reserve(db, link.ppRowId, candidates);
         const batch = candidates.filter((c) => reserved.has(c.canonicalTrackId));
         if (batch.length === 0) continue;
@@ -494,8 +554,9 @@ export async function syncCanonicalPlaylist(
           break;
         }
         added += batch.length;
-        await markPlaced(db, target, batchIds);
+        await markPlaced(db, link.ppRowId, batchIds);
       }
+      await resolveUnmatched(db, canonicalPlaylistId, provider, link.ppRowId);
       if (provider === "spotify") outcome.spotifyAddedCount += added;
       else outcome.appleAddedCount += added;
       if (added > 0) await saveCount(items.length + added);

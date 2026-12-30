@@ -1,5 +1,5 @@
 {
-  "id": "ffd9fecd-00a5-48c9-ba1c-12fe7419133a",
+  "id": "160b306f-ebc1-4cb1-83ab-edacd8edffc6",
   "prevId": "553b22ec-6034-4063-992c-5f8f94bab533",
   "version": "7",
   "dialect": "postgresql",
@@ -667,6 +667,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "provider_track_id": {
+          "name": "provider_track_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "status": {
           "name": "status",
           "type": "text",
@@ -700,6 +706,27 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "playlist_placements_provider_track_idx": {
+          "name": "playlist_placements_provider_track_idx",
+          "columns": [
+            {
+              "expression": "provider_playlist_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_track_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}
