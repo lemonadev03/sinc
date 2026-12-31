@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import * as schema from "@/db/schema";
 import { COPY_ID } from "@/lib/constants";
 import { getConnections, getPlaylists, type LinkedPlaylist, type PlaylistSummary } from "@/lib/playlists/data";
-import { getActivity, getFollowedCopy, getNotFound, getSharedCover, getSongs, splitLabel } from "@/lib/playlists/detail";
+import { getActivity, getFollowedCopy, getNotFound, getSharedCover, getSongs, missingFrom, splitLabel } from "@/lib/playlists/detail";
 import { missingServices, playlistMessage } from "@/lib/playlists/message";
 import type { Provider } from "@/lib/providers/types";
 import { createOrGetShare, detachFollow, getShareBySlug, importShared } from "@/lib/sharing";
@@ -120,6 +120,13 @@ it("lists songs in order, with the service that doesn't have them", async () => 
     ["Second", "Marikit", "apple"],
     ["Third", "Harbor Lane", "spotify"],
   ]);
+});
+
+it("reads the service that doesn't have a song from the engine's reason", () => {
+  // A followed playlist's song, first seen on Spotify, that the follower's Spotify doesn't have.
+  expect(missingFrom({ source: "spotify", reason: "no match on spotify" })).toBe("spotify");
+  expect(missingFrom({ source: "spotify", reason: "no match on apple" })).toBe("apple");
+  expect(missingFrom({ source: "apple", reason: "local file — cannot be mirrored" })).toBe("spotify");
 });
 
 it("leaves a running sync out of the activity", async () => {

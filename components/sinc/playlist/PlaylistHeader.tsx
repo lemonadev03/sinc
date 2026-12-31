@@ -45,14 +45,15 @@ export function PlaylistHeader({
   const [copy, createCopies] = useActionState(createCopiesAction, {});
   const close = () => setDialog(null);
 
-  const items: MenuItem[] = [
-    playlist.following
-      ? { icon: "music-notes-plus", label: "Suggest a song", onClick: () => setDialog("suggest") }
-      : { icon: "share-network", label: "Share playlist", onClick: () => setDialog("share") },
+  const items: MenuItem[] = [];
+  if (playlist.following) items.push({ icon: "music-notes-plus", label: "Suggest a song", onClick: () => setDialog("suggest") });
+  // A followed playlist that already has a link keeps it, so its owner can still stop sharing.
+  if (!playlist.following || shareUrl) items.push({ icon: "share-network", label: "Share playlist", onClick: () => setDialog("share") });
+  items.push(
     ...playlist.links.flatMap((link): MenuItem[] =>
       link.externalUrl ? [{ icon: "arrow-square-out", label: `Open in ${serviceName(link.provider)}`, href: link.externalUrl }] : []
-    ),
-  ];
+    )
+  );
   if (playlist.following) items.push({ icon: "user-minus", label: "Unfollow", tone: "error", onClick: () => setDialog("unfollow") });
   const menu = <Menu items={items} />;
   const buttons = <Buttons playlist={playlist} copies={copies} createCopies={createCopies} />;

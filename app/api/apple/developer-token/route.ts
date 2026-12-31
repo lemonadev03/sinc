@@ -13,7 +13,7 @@ export async function GET() {
   try {
     const { developerToken, expiresInSeconds } = await createAppleWebToken(config.apple, new URL(getAppUrl()).origin);
     return NextResponse.json(
-      { developerToken, expiresIn: expiresInSeconds },
+      { developerToken, expiresIn: expiresInSeconds, userId: user.id },
       { headers: { "Cache-Control": "no-store" } }
     );
   } catch {

@@ -163,7 +163,7 @@ it("keeps a working Apple token and storefront during a reconnect outage", async
   const { read } = await setup("apple");
   http.mockRejectedValue(new Error("sensitive network error"));
   const response = await POST(new NextRequest("http://localhost/apple", {
-    method: "POST", body: JSON.stringify({ musicUserToken: "replacement-candidate-token" }),
+    method: "POST", body: JSON.stringify({ musicUserToken: "replacement-candidate-token", userId: session.id }),
   }));
   expect(response.status).toBe(400);
   expect((await response.json()).error).toContain("try again later");
@@ -185,4 +185,15 @@ it.each(["QUOTA_EXCEEDED", "rate_limited"])("persists %s across adapters until e
   expect(limit.retryAt.getTime()).toBeGreaterThan(Date.now() + 3500000);
   await db.update(providerLimits).set({ retryAt: new Date(0) });
   await expect(request()).resolves.toEqual([]);
+});
+
+it("doesn't save an Apple sign-in to a sinc account that didn't start it", async () => {
+  const { read } = await setup("apple");
+  const response = await POST(new NextRequest("http://localhost/apple", {
+    method: "POST", body: JSON.stringify({ musicUserToken: "someone-elses-token-1234", userId: "another-account" }),
+  }));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: "apple_failed" });
+  expect(decryptSecret((await read()).musicUserTokenEncrypted!)).toBe("working");
+  expect(http).not.toHaveBeenCalled();
 });

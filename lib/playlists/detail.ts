@@ -21,7 +21,15 @@ export type Song = {
   notFoundOn: Provider | null;
 };
 
-const otherService = (provider: string): Provider => (provider === "spotify" ? "apple" : "spotify");
+/**
+ * The service that doesn't have a song. The sync engine names it in the reason; a followed playlist's
+ * songs can be missing from the service they were first seen on. A local file names none, and is only
+ * on the service it came from.
+ */
+export function missingFrom({ source, reason }: { source: string; reason: string }): Provider {
+  const named = /^no match on (spotify|apple)/.exec(reason)?.[1];
+  return (named as Provider | undefined) ?? (source === "spotify" ? "apple" : "spotify");
+}
 
 /** A song with no saved track is labeled "Title — Artist" by the sync engine. */
 export function splitLabel(label: string | null): { title: string; artist: string | null } {
@@ -37,6 +45,7 @@ export async function getNotFound(playlistId: string): Promise<Song[]> {
     .select({
       id: unmatchedTracks.id,
       source: unmatchedTracks.sourceProvider,
+      reason: unmatchedTracks.reason,
       label: unmatchedTracks.displayLabel,
       title: canonicalTracks.displayTitle,
       artist: canonicalTracks.displayArtist,
@@ -55,7 +64,7 @@ export async function getNotFound(playlistId: string): Promise<Song[]> {
   return rows.map((row) => ({
     id: row.id,
     ...(row.title === null ? splitLabel(row.label) : { title: row.title, artist: row.artist }),
-    notFoundOn: otherService(row.source),
+    notFoundOn: missingFrom(row),
   }));
 }
 
@@ -70,11 +79,11 @@ export async function getSongs(playlistId: string): Promise<Song[]> {
       .where(eq(canonicalPlaylistTracks.canonicalPlaylistId, playlistId))
       .orderBy(asc(canonicalPlaylistTracks.position)),
     db
-      .select({ id: unmatchedTracks.canonicalTrackId, source: unmatchedTracks.sourceProvider })
+      .select({ id: unmatchedTracks.canonicalTrackId, source: unmatchedTracks.sourceProvider, reason: unmatchedTracks.reason })
       .from(unmatchedTracks)
       .where(and(eq(unmatchedTracks.canonicalPlaylistId, playlistId), eq(unmatchedTracks.status, "open"))),
   ]);
-  const notFoundOn = new Map(missing.map((row) => [row.id, otherService(row.source)]));
+  const notFoundOn = new Map(missing.map((row) => [row.id, missingFrom(row)]));
   return songs.map((song) => ({ ...song, notFoundOn: notFoundOn.get(song.id) ?? null }));
 }
 

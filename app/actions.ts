@@ -82,6 +82,9 @@ export async function createGroupAction(_prev: ActionState, formData: FormData):
     .from(providerPlaylists)
     .where(and(eq(providerPlaylists.id, ids[0] ?? ""), eq(providerPlaylists.userId, user.id)));
   const copying = ids.length === 1 && source !== undefined;
+  // Checked before a copy is created: with an expired sign-in it would stay empty.
+  const expired = (await getConnections(user.id)).find((c) => c.needsReconnect);
+  if (expired) return { error: `Your ${serviceName(expired.provider)} sign-in has expired. Reconnect in Settings, then try again.` };
   let result;
   try {
     result = copying

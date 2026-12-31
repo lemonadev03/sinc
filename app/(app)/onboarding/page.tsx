@@ -6,6 +6,7 @@ import { getSessionUser } from "@/lib/auth";
 import { connectFailure } from "@/lib/connect";
 import { getAvailablePlaylists } from "@/lib/playlists/available";
 import { getConnections } from "@/lib/playlists/data";
+import { SERVICES } from "@/lib/services";
 
 /** Add playlist. `?playlist=` is the playlist to select first. */
 export default async function AddPlaylistPage({ searchParams }: { searchParams: Promise<{ playlist?: string; error?: string }> }) {
@@ -22,15 +23,18 @@ export default async function AddPlaylistPage({ searchParams }: { searchParams: 
       </>
     );
   }
-  const initial = connections.length === 2 ? playlists.find((playlist) => playlist.id === wanted) : undefined;
+  const connected = connections.filter((c) => !c.needsReconnect).map((c) => c.provider);
+  const expired = connections.filter((c) => c.needsReconnect).map((c) => c.provider);
+  const initial = connected.length === SERVICES.length ? playlists.find((playlist) => playlist.id === wanted) : undefined;
   return (
     <AddPlaylist
       // Another playlist, or another failure, starts the page over.
       key={`${wanted}/${error}`}
       playlists={playlists}
-      connected={connections.map((connection) => connection.provider)}
+      connected={connected}
+      expired={expired}
       initial={initial}
-      failure={connectFailure(error)}
+      failure={connectFailure(error, expired)}
     />
   );
 }

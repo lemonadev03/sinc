@@ -20,7 +20,7 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
   const params = await searchParams;
   const next = returnPath(params.next);
   const connections = await getConnections(user.id);
-  if (SERVICES.every((service) => connections.some((c) => c.provider === service))) redirect(next ?? "/dashboard");
+  if (SERVICES.every((service) => connections.some((c) => c.provider === service && !c.needsReconnect))) redirect(next ?? "/dashboard");
 
   const from = next ? `/connect?next=${encodeURIComponent(next)}` : "/connect";
   const failure = connectFailure(params.error);

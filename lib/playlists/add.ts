@@ -21,10 +21,11 @@ export function oneWay({ provider, editable }: Pick<AvailablePlaylist, "provider
 }
 
 /** What Add playlist will do with the selected playlists, at most one per service. */
-export function explainSelection(selected: AvailablePlaylist[], connected: readonly Provider[]): { text: string; canAdd: boolean } {
+export function explainSelection(selected: AvailablePlaylist[], connected: readonly Provider[], expired: readonly Provider[] = []): { text: string; canAdd: boolean } {
   const missing = SERVICES.filter((service) => !connected.includes(service));
   if (missing.length > 0) {
-    return { text: `Connect ${missing.map(serviceName).join(" and ")} to add a playlist.`, canAdd: false };
+    const verb = missing.every((service) => expired.includes(service)) ? "Reconnect" : "Connect";
+    return { text: `${verb} ${missing.map(serviceName).join(" and ")} to add a playlist.`, canAdd: false };
   }
   const [first, second] = selected;
   if (!first) {

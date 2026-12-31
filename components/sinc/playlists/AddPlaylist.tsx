@@ -24,11 +24,15 @@ type Selection = Partial<Record<Provider, string>>;
 export function AddPlaylist({
   playlists,
   connected,
+  expired,
   initial,
   failure,
 }: {
   playlists: AvailablePlaylist[];
+  /** Services sinc is signed in to */
   connected: Provider[];
+  /** Services whose sign-in expired */
+  expired: Provider[];
   /** Selected from the start, such as after Add on Playlists */
   initial?: AvailablePlaylist;
   /** Shown first, such as when connecting a service didn't work */
@@ -39,8 +43,12 @@ export function AddPlaylist({
   const [tab, setTab] = useState<Provider>(failure?.provider ?? initial?.provider ?? "spotify");
   const [problem, setProblem] = useState<Problem | null>(failure);
 
-  const selected = SERVICES.flatMap((service) => playlists.find((p) => p.provider === service && p.id === selection[service]) ?? []);
-  const { text, canAdd } = explainSelection(selected, connected);
+  const found = SERVICES.flatMap((service) => playlists.find((p) => p.provider === service && p.id === selection[service]) ?? []);
+  // When one of two selected playlists leaves the list, adding would copy the other instead of
+  // syncing the two. Nothing stays selected, so the person chooses again.
+  const isGone = found.length < SERVICES.filter((service) => selection[service]).length;
+  const selected = isGone ? [] : found;
+  const { text, canAdd } = explainSelection(selected, connected, expired);
   const canSelect = connected.length === SERVICES.length;
 
   // The button can be far below the message.
@@ -50,7 +58,7 @@ export function AddPlaylist({
 
   function toggle({ provider, id }: AvailablePlaylist) {
     setProblem(null);
-    setSelection((current) => ({ ...current, [provider]: current[provider] === id ? undefined : id }));
+    setSelection((current) => ({ ...(isGone ? {} : current), [provider]: !isGone && current[provider] === id ? undefined : id }));
   }
 
   async function add(form: FormData) {
@@ -97,7 +105,7 @@ export function AddPlaylist({
                       <Text color="body" className="min-w-0 flex-1">
                         Not connected
                       </Text>
-                      <ConnectButton provider={service} from="/onboarding" />
+                      <ConnectButton provider={service} from="/onboarding" label={expired.includes(service) ? "Reconnect" : "Connect"} />
                     </Row>
                   ) : list.length === 0 ? (
                     <Row>
@@ -108,7 +116,7 @@ export function AddPlaylist({
                       <Option
                         key={playlist.id}
                         playlist={playlist}
-                        isSelected={selection[service] === playlist.id}
+                        isSelected={selected.includes(playlist)}
                         onToggle={canSelect ? () => toggle(playlist) : undefined}
                       />
                     ))

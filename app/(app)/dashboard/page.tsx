@@ -10,6 +10,7 @@ import { HomeTop, PlaylistRing, RingRow } from "@/components/sinc/home/RingRow";
 import { RefreshWhileSyncing } from "@/components/sinc/RefreshWhileSyncing";
 import { getSessionUser } from "@/lib/auth";
 import { getConnections, getFeed, getPlaylists, getRetryAt } from "@/lib/playlists/data";
+import { SERVICES } from "@/lib/services";
 import { getTimeZone } from "@/lib/time-zone";
 
 export default async function HomePage() {
@@ -21,7 +22,7 @@ export default async function HomePage() {
   const [playlists, feed, retryAt] = await Promise.all([getPlaylists(user.id, connections, now), getFeed(user.id), getRetryAt(now)]);
 
   if (playlists.length === 0) {
-    if (connections.length < 2) redirect("/connect");
+    if (connections.filter((c) => !c.needsReconnect).length < SERVICES.length) redirect("/connect");
     return (
       <>
         <HomeTop />

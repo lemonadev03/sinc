@@ -23,6 +23,8 @@ it("explains what adding the selected playlists does", () => {
   );
   expect(explainSelection([], both).canAdd).toBe(false);
   expect(explainSelection([], ["spotify"])).toEqual({ text: "Connect Apple Music to add a playlist.", canAdd: false });
+  expect(explainSelection([playlist()], ["apple"], ["spotify"])).toEqual({ text: "Reconnect Spotify to add a playlist.", canAdd: false });
+  expect(explainSelection([], [], ["spotify"]).text).toBe("Connect Spotify and Apple Music to add a playlist.");
 });
 
 it("never promises songs to a playlist that can't be changed", () => {

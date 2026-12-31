@@ -1,26 +1,30 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
 const EVERY_MS = 4000;
 
-/** Reloads the page's data every few seconds until nothing is syncing. Stops while the tab is hidden. */
+/**
+ * Reloads the page's data every few seconds until nothing is syncing. Stops while the tab is hidden.
+ * The next reload is only planned once the last one is done, so slow ones never pile up.
+ */
 export function RefreshWhileSyncing({ active }: { active: boolean }) {
   const router = useRouter();
+  const [isLoading, startLoading] = useTransition();
   useEffect(() => {
-    if (!active) return;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    if (!active || isLoading) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
-      clearInterval(timer);
-      if (document.visibilityState === "visible") timer = setInterval(() => router.refresh(), EVERY_MS);
+      clearTimeout(timer);
+      if (document.visibilityState === "visible") timer = setTimeout(() => startLoading(() => router.refresh()), EVERY_MS);
     };
     update();
     document.addEventListener("visibilitychange", update);
     return () => {
-      clearInterval(timer);
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [active, router]);
+  }, [active, isLoading, router]);
   return null;
 }

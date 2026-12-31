@@ -12,6 +12,7 @@ type MusicKit = {
 };
 
 const MUSICKIT_SRC = "https://js-cdn.music.apple.com/musickit/v3/musickit.js";
+const LOAD_MS = 20_000;
 const musicKit = () => (window as Window & { MusicKit?: unknown }).MusicKit as MusicKit | undefined;
 
 function loadMusicKit(): Promise<MusicKit> {
@@ -25,6 +26,7 @@ function loadMusicKit(): Promise<MusicKit> {
       if (kit) resolve(kit);
       else reject(new Error("MusicKit is missing"));
     };
+    setTimeout(() => reject(new Error("MusicKit took too long")), LOAD_MS);
     script.onerror = () => reject(new Error("MusicKit did not load"));
     document.body.appendChild(script);
   });
@@ -33,10 +35,10 @@ function loadMusicKit(): Promise<MusicKit> {
 /** Signs in to Apple Music and saves the sign-in. Returns what went wrong, or null. */
 async function signIn(): Promise<ConnectError | "signed_out" | null> {
   try {
-    const token = await fetch("/api/apple/developer-token");
+    const token = await fetch("/api/apple/developer-token", { signal: AbortSignal.timeout(LOAD_MS) });
     if (token.status === 401) return "signed_out";
     if (!token.ok) return "apple_unavailable";
-    const { developerToken } = (await token.json()) as { developerToken: string };
+    const { developerToken, userId } = (await token.json()) as { developerToken: string; userId: string };
     const instance = await (await loadMusicKit()).configure({ developerToken });
     const result = await instance.authorize().catch(() => null);
     const musicUserToken = typeof result === "string" ? result : result?.musicUserToken;
@@ -44,7 +46,7 @@ async function signIn(): Promise<ConnectError | "signed_out" | null> {
     const saved = await fetch("/api/apple/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ musicUserToken }),
+      body: JSON.stringify({ musicUserToken, userId }),
     });
     if (saved.ok) return null;
     if (saved.status === 401) return "signed_out";
