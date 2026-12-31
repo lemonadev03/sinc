@@ -16,6 +16,28 @@ README.md has the sync rules, the three Railway services and how to restart them
   money. `railway ssh` into it only works after opening a page.
 - Copies of the database and one-off scripts go in the gitignored `.drive/`.
 
+## The design's shared parts
+
+Use these before anything else; Astryx components fill the gaps. Props are documented in each file.
+
+- `theme/sinc.ts`: colors, type sizes and component looks. After a change run
+  `npx astryx theme build theme/sinc.ts` and commit the generated files.
+- `components/sinc/Frames.tsx`: `AppFrame` (signed in; every page in `app/(app)` gets it from the layout),
+  `SignedOutFrame`, `ConnectFrame`. Desktop starts at `lg`.
+- `PageHeader`, `Tabs`, `SectionHeading`, `Rows` with `Row` and `TwoLines`: the parts of a page, top to bottom.
+- `Button`: `phone-full` in headers, messages and dialogs. `SubmitButton` in forms. `TextLink` and `TextButton`
+  for underlined actions.
+- `Message`: `attention` needs an action, `error` is a failure, `info` is good to know.
+- `EmptyState` fills an empty page, `EmptySection` an empty tab or list.
+- `Dialog`, `Menu` (the More button) and `Field` (a labeled field with its error).
+- `SyncRing` shows a playlist's status, `Cover` only its artwork. Cover numbers come from `coverNumber`.
+- `Placeholder` in the content's shape on loading screens, with one `LoadingLabel`.
+- `PinnedBar`: a button above the phone tab bar. `Fade`: content ending behind any other pinned bar.
+- `RefreshWhileSyncing`: render it while a playlist on the page has the status `syncing`.
+- `lib/playlists/`: `data.ts` loads playlists and the feed, `status.ts` gives the status, `failure.ts` turns
+  `error_summary` into sentences. Never show `error_summary` itself.
+- `lib/time.ts` with `getTimeZone()`: every time and date, in the visitor's time zone.
+
 ## Open items
 
 - Anyone can sign up. Limiting it to invited people is a product decision.
