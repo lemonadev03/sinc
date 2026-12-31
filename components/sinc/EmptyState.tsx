@@ -2,10 +2,12 @@ import type { ReactNode } from "react";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import type { Provider } from "@/lib/providers/types";
 
-/** Two glass discs, one per service: gray and apart when not connected. */
-export function ServicesArt({ connected }: { connected: "none" | "one" | "both" }) {
-  return <img src={`/art/services-${connected}.webp`} alt="" width={432} height={228} className="h-auto w-76 max-w-full lg:w-108" />;
+/** Two glass discs, pink for Apple Music and green for Spotify: gray and apart when not connected. */
+export function ServicesArt({ connected }: { connected: readonly Provider[] }) {
+  const lit = connected.length > 1 ? "both" : (connected[0] ?? "none");
+  return <img src={`/art/services-${lit}.webp`} alt="" width={432} height={228} className="h-auto w-76 max-w-full lg:w-108" />;
 }
 
 /** A page with nothing on it yet: artwork, title, an optional line of text and one button, in the middle of the space left. */
@@ -16,7 +18,8 @@ export function EmptyState({
   action,
   level = 2,
 }: {
-  connected: "none" | "one" | "both";
+  /** The services whose disc is in color */
+  connected: readonly Provider[];
   title: string;
   body?: string;
   action?: ReactNode;

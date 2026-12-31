@@ -35,11 +35,11 @@ export function AuthForm({
   const [state, formAction] = useActionState(action, {});
   return (
     <HStack className="min-h-dvh w-full">
-      <VStack className="mx-auto w-full max-w-160 lg:mx-0 lg:w-1/2 lg:max-w-none lg:pr-8 lg:pl-page-edge">
-        <HStack as="header" vAlign="center" className="min-h-15 shrink-0 px-4 lg:min-h-23 lg:px-0 lg:pt-12">
+      <VStack className="w-full lg:w-1/2">
+        <HStack as="header" vAlign="center" className="min-h-15 shrink-0 px-4 lg:min-h-22 lg:px-8">
           <Logo />
         </HStack>
-        <VStack as="main" className="px-4 pt-8 pb-8 lg:flex-1 lg:justify-center lg:px-0 lg:pt-0 lg:pb-23">
+        <VStack as="main" className="mx-auto w-full max-w-160 px-4 pt-8 pb-8 lg:mx-0 lg:max-w-none lg:flex-1 lg:justify-center lg:pt-0 lg:pr-8 lg:pb-22 lg:pl-page-edge">
           <VStack gap={6} className="w-full lg:max-w-100 lg:gap-8">
             <Heading level={1}>{title}</Heading>
             {state.error && <LoginError error={state.error} />}

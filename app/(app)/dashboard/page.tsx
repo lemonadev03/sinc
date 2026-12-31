@@ -27,7 +27,7 @@ export default async function HomePage() {
       <>
         <HomeTop />
         <EmptyState
-          connected="both"
+          connected={SERVICES}
           title="No synced playlists"
           level={1}
           action={<Button label="Add playlist" variant="primary" href="/onboarding" />}

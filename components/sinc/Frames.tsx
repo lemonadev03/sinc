@@ -27,18 +27,21 @@ export function AppFrame({ children }: { children: ReactNode }) {
   );
 }
 
-/** Signed-out pages: the logo and one link, on the same edges as the content. */
+/** Signed-out pages: the logo in the left corner, one link or `end` in the right one. */
 export function SignedOutFrame({
   link = { href: "/login", label: "Log in" },
+  end = link && <TextLink href={link.href} align="end">{link.label}</TextLink>,
   background = "page",
   children,
 }: {
   link?: { href: string; label: string } | null;
+  /** Replaces the link */
+  end?: ReactNode;
   background?: "page" | "artwork";
   children: ReactNode;
 }) {
   return (
-    <Frame end={link && <TextLink href={link.href} align="end">{link.label}</TextLink>} background={background}>
+    <Frame end={end} background={background}>
       {children}
     </Frame>
   );
@@ -61,12 +64,12 @@ export function ConnectFrame({ children }: { children: ReactNode }) {
 
 function Frame({ end, background = "page", children }: { end: ReactNode; background?: "page" | "artwork"; children: ReactNode }) {
   return (
-    <VStack className={`min-h-dvh w-full ${background === "artwork" ? "bg-soft" : "bg-surface"}`}>
+    <VStack className={`relative min-h-dvh w-full ${background === "artwork" ? "bg-soft" : "bg-surface"}`}>
       <HStack
         as="header"
         hAlign="between"
         vAlign="center"
-        className="mx-auto min-h-15 w-full max-w-160 shrink-0 px-4 lg:mx-0 lg:min-h-23 lg:max-w-none lg:px-page-edge lg:pt-12"
+        className="z-1 min-h-15 w-full shrink-0 px-4 lg:min-h-22 lg:px-8"
       >
         <Logo />
         {end}

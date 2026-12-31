@@ -10,6 +10,14 @@
 
 :root {
   color-scheme: light;
+  /* The headline with its margins, at 40 and from 1280 at 64 */
+  --hero-text: 552px;
+}
+
+@media (min-width: 80rem) {
+  :root {
+    --hero-text: 820px;
+  }
 }
 
 /* Utilities for the parts of the design Astryx has no token for. Colors come from theme/sinc.ts. */
@@ -41,6 +49,8 @@
   --spacing-stroke: 1.5px;
   /* From the window's edge to the 960 column on signed-out pages */
   --spacing-page-edge: max(32px, calc(50vw - 480px));
+  /* The home page's circles: what the headline leaves free, and never taller than suits the window */
+  --spacing-hero-art: min(100vw - var(--hero-text), 70dvh);
 
   /* The phone in the drawings. Smaller phones get smaller rings. */
   --breakpoint-phone: 24.375rem;
