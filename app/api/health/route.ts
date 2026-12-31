@@ -10,8 +10,8 @@ export const dynamic = "force-dynamic";
 const STOPPED_AFTER_MS = 60 * 60 * 1000;
 
 /**
- * For the twice-daily check in .github/workflows/sync-check.yml. Public, so it
- * only says whether syncing works, never whose playlists or how many.
+ * For automatic checks. Public, so it only says whether syncing works, never
+ * whose playlists or how many.
  */
 export async function GET() {
   try {
