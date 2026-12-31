@@ -140,6 +140,7 @@ export const sincTheme = defineTheme({
     "dropdown-menu-item": {
       base: {
         minHeight: "48px",
+        gap: "12px",
         paddingInline: "12px",
         paddingBlock: "0",
         borderRadius: "var(--radius-element)",
@@ -150,7 +151,7 @@ export const sincTheme = defineTheme({
     },
     "tab-list": { base: { gap: "24px" } },
     tab: {
-      base: { height: "max(48px, 2.7rem)", paddingInline: "0", fontWeight: "500" },
+      base: { height: "48px", paddingInline: "0", fontWeight: "500" },
       selected: { fontWeight: "600" },
     },
     "tab-indicator": { base: { insetInline: "0", bottom: "0", borderRadius: "0" } },

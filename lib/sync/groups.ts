@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import type { AppDb } from "@/db";
 import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists } from "@/db/schema";
+import { COPY_ID } from "../constants";
 import { log } from "../log";
 import type { MusicProviderAdapter, Provider } from "../providers/types";
 import { getAdaptersForUser } from "../providers";
@@ -83,7 +84,7 @@ export async function refreshProviderPlaylists(
   return remote.length;
 }
 
-export type CreateGroupResult = { ok: true; canonicalPlaylistId: string } | { ok: false; error: string };
+export type CreateGroupResult = { ok: true; canonicalPlaylistId: string } | { ok: false; error: string; unconfirmed?: boolean };
 
 type GroupRequest = { ids: string[]; name?: string; mirror?: boolean } | { canonicalId: string; provider: Provider };
 
@@ -92,7 +93,7 @@ const unavailable = { ok: false, error: "This playlist is no longer in your list
 
 function mirrorId(source: string, provider: string) {
   return (
-    "mirror:" +
+    COPY_ID +
     createHash("sha256")
       .update(source + ":" + provider)
       .digest("hex")
@@ -195,7 +196,8 @@ async function prepareGroup(
         return { id, name, adapter };
       }
       if (saved.userId !== userId || saved.musicConnectionId !== conn.id || saved.archivedAt) {
-        return { ok: false, error: unconfirmedCopy(mirror, name) };
+        // An earlier request to create the copy got no clear answer, so it isn't sent again.
+        return { ok: false, error: unconfirmedCopy(mirror, name), unconfirmed: true };
       }
       const [used] = await tx.select().from(playlistLinks).where(eq(playlistLinks.providerPlaylistId, id));
       if (used) return linked;
@@ -262,6 +264,8 @@ export type CreateGroupOptions = {
    * running sync here. Without this, creating a group waits for the first sync.
    */
   inBackground?: (finished: Promise<unknown>) => void;
+  /** Leave the first sync to the caller, who has more to add before it runs. */
+  withoutSync?: boolean;
 };
 
 async function createGroup(
@@ -301,7 +305,7 @@ async function createGroup(
     if ((failure.cause?.code ?? failure.code) === "23505") return linked;
     throw err;
   }
-  if (!result.ok) return result;
+  if (!result.ok || options.withoutSync) return result;
   const trigger = "canonicalId" in request ? "manual" : "onboarding";
   const syncAdapters = adapters ?? (await getAdaptersForUser(userId));
   if (options.inBackground) {

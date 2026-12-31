@@ -33,10 +33,12 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - `SyncRing` shows a playlist's status, `Cover` only its artwork. Cover numbers come from `coverNumber`.
 - `Placeholder` in the content's shape on loading screens, with one `LoadingLabel`.
 - `PinnedBar`: a button above the phone tab bar. `Fade`: content ending behind any other pinned bar.
+- `playlist/`: the parts of the playlist page. `SongRows` also lists the songs of a shared playlist.
 - `RefreshWhileSyncing`: render it while a playlist on the page has the status `syncing`.
 - `Unavailable`: a page that isn't there. `UnavailableMessage` is the same inside `AppFrame`.
 - `lib/playlists/`: `data.ts` loads playlists and the feed, `status.ts` gives the status, `failure.ts` turns
-  `error_summary` into sentences. Never show `error_summary` itself.
+  `error_summary` into sentences. Never show `error_summary` itself. `detail.ts` loads one playlist's songs and
+  syncs, `message.ts` writes the message on its page.
 - `ConnectButton` signs in to a service and comes back to the screen it's on. That screen shows
   `connectFailure(searchParams.error)` from `lib/connect.ts` when it didn't work.
 - `lib/time.ts` with `getTimeZone()`: every time and date, in the visitor's time zone.

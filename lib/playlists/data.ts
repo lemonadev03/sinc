@@ -9,6 +9,7 @@ import {
   providerPlaylists,
   unmatchedTracks,
 } from "@/db/schema";
+import { COPY_ID } from "../constants";
 import type { Provider } from "../providers/types";
 import { groupAdded, type AddedBatch } from "./feed";
 import type { FinishedRun } from "./failure";
@@ -104,7 +105,8 @@ export async function getPlaylists(userId: string, connections: Connection[], no
         name: l.name,
         externalUrl: l.externalUrl,
         editable: l.editable,
-        songs: l.provider === "apple" && l.trackCount === 0 && !lastRun ? null : l.trackCount,
+        // A copy that sinc created really is empty until its first sync.
+        songs: l.provider === "apple" && l.trackCount === 0 && !lastRun && !l.id.startsWith(COPY_ID) ? null : l.trackCount,
       }))
       .sort((a, b) => b.provider.localeCompare(a.provider));
     const missing = notFoundFor.get(playlist.id) ?? 0;
