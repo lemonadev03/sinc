@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterEach, expect, it, vi } from "vitest";
 import * as migrator from "drizzle-orm/postgres-js/migrator";
 import { closeDb, getDb, type AppDb } from "@/db";
 import { POST } from "@/app/api/cron/sync/route";
 import { log, reportSync } from "@/lib/log";
+import { canonicalPlaylists, providerLimits } from "@/db/schema";
 import { makeTestDb, seedUser, seedConnection, seedProviderPlaylist, seedCanonicalGroup } from "./helpers";
 import type { SyncOutcome } from "@/lib/sync/engine";
 import ts from "typescript";
@@ -50,6 +52,39 @@ it("fails the scheduled process and manual endpoint for a run with only failures
   expect(await response.json()).toMatchObject({ ok: false, attempted: 1, failed: 1 });
 });
 
+it("finishes normally while a service has paused sinc, but not when something else also failed", async () => {
+  const db = await makeTestDb();
+  const user = await seedUser(db);
+  const spotify = await seedProviderPlaylist(db, user, await seedConnection(db, user, "spotify"), "spotify", "Private title");
+  await seedCanonicalGroup(db, user, [spotify]);
+  await db.insert(providerLimits).values({
+    provider: "spotify",
+    retryAt: new Date(Date.now() + 3_600_000),
+    reason: "QUOTA_EXCEEDED",
+  });
+  const run = () =>
+    spawnSync(process.execPath, ["--import", "tsx", "scripts/cron.mts"], {
+      env: { ...process.env, DATABASE_URL: scratchUrl(db), SPOTIFY_CLIENT_ID: "id", SPOTIFY_CLIENT_SECRET: "secret", APPLE_TEAM_ID: "" },
+      encoding: "utf8",
+      timeout: 15000,
+    });
+  const paused = run();
+  expect(paused.status, paused.stderr).toBe(0);
+  expect(paused.stdout).toContain('"failed":0,"paused":1');
+
+  // This playlist also has an Apple Music copy, and Apple Music isn't connected.
+  const other = await seedUser(db, "other@test.dev");
+  const connection = await seedConnection(db, other, "spotify");
+  await seedCanonicalGroup(db, other, [
+    await seedProviderPlaylist(db, other, connection, "spotify", "Both"),
+    await seedProviderPlaylist(db, other, connection, "apple", "Both"),
+  ]);
+  const mixed = run();
+  expect(mixed.stdout).toContain('"failed":1,"paused":1');
+  await db.delete(canonicalPlaylists).where(eq(canonicalPlaylists.userId, user));
+  expect(run().status).toBe(1);
+});
+
 it("counts each outcome and service without treating unmatched or busy playlists as failures", () => {
   const output = vi.spyOn(console, "log").mockImplementation(() => {});
   const base: SyncOutcome = {
@@ -74,6 +109,8 @@ it("counts each outcome and service without treating unmatched or busy playlists
   expect(report(skipped).ok).toBe(true);
   expect(report(base).ok).toBe(true);
   expect(report(failure).ok).toBe(false);
+  expect(report({ ...failure, paused: true }).ok).toBe(true);
+  expect(report({ ...failure, paused: false }).ok).toBe(false);
   expect(
     report(
       base,
