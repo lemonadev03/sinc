@@ -36,6 +36,8 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - `RefreshWhileSyncing`: render it while a playlist on the page has the status `syncing`.
 - `lib/playlists/`: `data.ts` loads playlists and the feed, `status.ts` gives the status, `failure.ts` turns
   `error_summary` into sentences. Never show `error_summary` itself.
+- `ConnectButton` signs in to a service and comes back to the screen it's on. That screen shows
+  `connectFailure(searchParams.error)` from `lib/connect.ts` when it didn't work.
 - `lib/time.ts` with `getTimeZone()`: every time and date, in the visitor's time zone.
 
 ## Open items
