@@ -166,6 +166,11 @@ export class SpotifyAdapter implements MusicProviderAdapter {
     return out;
   }
 
+  async getPlaylistRevision(playlistId: string): Promise<string | null> {
+    const p = await this.api<{ snapshot_id?: string }>(`/playlists/${encodeURIComponent(playlistId)}?fields=snapshot_id`);
+    return p?.snapshot_id || null;
+  }
+
   async createPlaylist(input: CreatePlaylistInput): Promise<ProviderPlaylist> {
     const p = await this.api<SpPlaylist>("/me/playlists", {
       method: "POST",
