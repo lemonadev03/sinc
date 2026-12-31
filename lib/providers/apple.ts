@@ -8,7 +8,7 @@ import {
   type ProviderTrack,
   type TrackResolution,
 } from "./types";
-import { metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
+import { isrcResultPlausible, metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
 
 const API = "https://api.music.apple.com";
 
@@ -224,6 +224,11 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
       const res = await this.api<{ data: AmResource[] }>(`${catalog}/songs?filter[isrc]=${isrc}`);
       const song = res.data?.filter(eligible)
         .filter((s) => !s.attributes?.isrc || normalizeIsrc(s.attributes.isrc) === isrc)
+        .filter((s) => isrcResultPlausible(canonical, {
+          title: s.attributes?.name ?? "",
+          artist: s.attributes?.artistName ?? "",
+          durationMs: s.attributes?.durationInMillis,
+        }))
         .sort(rank)[0];
       if (song) {
         return { status: "matched", providerTrackId: song.id, providerUri: null, matchMethod: "isrc", confidence: 95 };
