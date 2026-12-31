@@ -68,7 +68,10 @@ and the **current** Web API playlist item routes (`GET /playlists/{id}/items`,
 `lib/sync/engine.ts` — for each canonical playlist, guarded by an atomic claim (no overlapping
 runs, stale takeover after 15 min):
 
-1. Fetch current items for every linked provider playlist.
+1. Fetch current items for every linked provider playlist. A scheduled run first asks Spotify for the
+   playlist's version (`snapshot_id`) and skips the full read when it is the one last read, for up to 6 hours.
+   It still reads the playlist before sending a song to it. "Sync now" always reads. Apple Music has no version
+   to ask for, so it is always read.
 2. Ingest external tracks missing from the canonical playlist (dedupe by ISRC, else normalized
    title + primary artist; first-seen order preserved). Local Spotify files and non-catalog tracks
    are recorded as unmatched instead of guessed.
@@ -99,7 +102,8 @@ The every-10-minute job is `scripts/cron.mts` (`pnpm worker`): one sync of every
 exit, with an 8-minute limit. `POST /api/cron/sync` with `Bearer ${CRON_SECRET}` runs the same sync by hand.
 
 When Spotify or Apple Music asks sinc to slow down, `provider_limits` holds the time it may ask again, and
-both the website and the scheduled job wait for it.
+both the website and the scheduled job wait for it. Spotify also has a total request allowance (`QUOTA_EXCEEDED`)
+that it doesn't publish. On 2026-12-31 it paused sinc for over 10 hours, when every run still read every playlist in full.
 
 ## Spotify AI-policy compliance
 
@@ -140,7 +144,8 @@ pnpm db:generate # regenerate migrations after schema changes
   - Postgres has no scheduled backups: Railway only offers them on the Pro plan. Take a `pg_dump` before a
     migration.
 - `GET /api/health` answers 200 while syncing works, and 503 when no playlist has finished a sync in the last
-  hour or a synced playlist needs its Spotify or Apple Music sign-in renewed.
+  hour, a synced playlist needs its Spotify or Apple Music sign-in renewed, or a service has paused sinc for hours
+  (`"sync":"paused"`, reported for 13 hours after the pause ends so the twice-a-day check can't miss it).
 - Set `CRON_SECRET` in production; the cron endpoint refuses to run without it.
 - Verify Apple Media User Token retention against current MusicKit behavior before launch — if
   Apple changes MUT reusability, surface it as a blocker rather than shipping silent failures.

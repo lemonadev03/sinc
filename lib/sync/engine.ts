@@ -25,6 +25,12 @@ const ADD_BATCH_SIZE = 100;
 /** How long a song with no catalog match waits before scheduled runs look it up again. */
 const LOOKUP_RETRY_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * A playlist the service calls unchanged is still read in full this often, in
+ * case an earlier read was behind the version it was saved under.
+ */
+const FULL_READ_MS = 6 * 60 * 60 * 1000;
+
 export type SyncTrigger = "cron" | "manual" | "onboarding";
 
 export type SyncOutcome = {
@@ -214,6 +220,16 @@ async function resolveUnmatched(
     );
 }
 
+/** The playlist's version, or null when there is none to compare and it has to be read. */
+async function currentRevision(adapter: MusicProviderAdapter, providerPlaylistId: string): Promise<string | null> {
+  try {
+    return (await adapter.getPlaylistRevision?.(providerPlaylistId)) ?? null;
+  } catch (err) {
+    if (stopService(err)) throw err;
+    return null; // the full read reports what is wrong
+  }
+}
+
 class ClaimLostError extends Error {}
 
 /** Stop a run that was taken over as stale: its reads are old, so it must not send anything. */
@@ -332,6 +348,9 @@ export async function syncCanonicalPlaylist(
   try {
     const links = await db
       .select({
+        linkId: playlistLinks.id,
+        readRevision: playlistLinks.readRevision,
+        readAt: playlistLinks.readAt,
         linkProviderPlaylistId: playlistLinks.providerPlaylistId,
         provider: providerPlaylists.provider,
         providerPlaylistId: providerPlaylists.providerPlaylistId,
@@ -345,6 +364,8 @@ export async function syncCanonicalPlaylist(
 
     // Pass 1: ingest every linked playlist's current items into the canonical universe.
     const currentItemsByLink = new Map<string, ProviderTrack[]>();
+    // Playlists whose songs are all known already, so a scheduled run didn't read them.
+    const unchanged = new Set<string>();
     const knownRows = await loadCanonicalRows(db, canonicalPlaylistId);
     const knownSongs = new SongIndex(knownRows);
     // Old meta keys can differ even across two groups owned by the same user.
@@ -371,6 +392,15 @@ export async function syncCanonicalPlaylist(
       try {
         if (stopped.has(provider)) continue;
         await checkLimit(db, provider);
+        // Asked before the read: a change in between then counts as new next time.
+        const revision = await currentRevision(adapter, link.providerPlaylistId);
+        if (
+          trigger === "cron" && revision !== null && revision === link.readRevision &&
+          link.readAt !== null && link.readAt.getTime() > Date.now() - FULL_READ_MS
+        ) {
+          unchanged.add(link.ppRowId);
+          continue;
+        }
         const items = await adapter.getPlaylistItems(link.providerPlaylistId);
         const mappings = await loadMappings(db, provider, canonicalPlaylistId);
         const mappedIds = new Map([...mappings].map(([id, mapped]) => [mapped, id]));
@@ -444,6 +474,7 @@ export async function syncCanonicalPlaylist(
           present.filter((id) => bySong.get(id)?.status !== "placed")
         );
         currentItemsByLink.set(link.ppRowId, items);
+        await db.update(playlistLinks).set({ readRevision: revision, readAt: new Date() }).where(eq(playlistLinks.id, link.linkId));
       } catch (err) {
         if (stopService(err)) stopped.add(provider);
         errors.push(`${provider} fetch failed: ${summarizeError(err)}`);
@@ -461,8 +492,8 @@ export async function syncCanonicalPlaylist(
       const provider = link.provider as Provider;
       const adapter = adapters[provider];
       if (!adapter || stopped.has(provider)) continue;
-      const items = currentItemsByLink.get(link.ppRowId);
-      if (!items) continue; // fetch failed in pass 1
+      let items = currentItemsByLink.get(link.ppRowId);
+      if (!items && !unchanged.has(link.ppRowId)) continue; // fetch failed in pass 1
 
       const saveCount = (trackCount: number) =>
         db
@@ -471,15 +502,36 @@ export async function syncCanonicalPlaylist(
           .where(eq(providerPlaylists.id, link.ppRowId));
 
       if (!link.editable) {
-        await saveCount(items.length);
+        if (items) await saveCount(items.length);
         errors.push(`${provider} playlist is not editable`);
         continue;
       }
 
-      const currentIds = new Set(items.map((i) => i.providerTrackId));
       const mappings = await loadMappings(db, provider, canonicalPlaylistId);
-
       const placements = await loadPlacements(db, provider, link.ppRowId);
+      const lookedUp = trigger === "cron" ? await recentlyLookedUp(db, canonicalPlaylistId, provider) : new Set<string>();
+      if (!items) {
+        const mayNeedSending = canonicalRows.some((row) => {
+          if (placements.bySong.has(row.canonicalTrackId) || placements.songs.find(row)) return false;
+          const mapped = mappings.get(row.canonicalTrackId);
+          return mapped ? !placements.taken.has(mapped) : !lookedUp.has(row.canonicalTrackId);
+        });
+        if (!mayNeedSending) {
+          await resolveUnmatched(db, canonicalPlaylistId, provider, link.ppRowId);
+          continue;
+        }
+        // Never send a song without looking at what the playlist holds now.
+        try {
+          items = await adapter.getPlaylistItems(link.providerPlaylistId);
+        } catch (err) {
+          if (stopService(err)) stopped.add(provider);
+          errors.push(`${provider} fetch failed: ${summarizeError(err)}`);
+          await maybeMarkDeleted(db, link.ppRowId, err);
+          continue;
+        }
+      }
+
+      const currentIds = new Set(items.map((i) => i.providerTrackId));
       const { present, missing } = splitByPresence(canonicalRows, items, mappings);
       await markPlaced(
         db,
@@ -488,7 +540,6 @@ export async function syncCanonicalPlaylist(
       );
       await saveCount(items.length);
 
-      const lookedUp = trigger === "cron" ? await recentlyLookedUp(db, canonicalPlaylistId, provider) : new Set<string>();
       type Candidate = { providerTrackId: string; canonicalTrackId: string };
       const toAdd = new Map<string, Candidate>();
       let lookupsStopped = false;
