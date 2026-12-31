@@ -1,7 +1,7 @@
 name: cron-sync
 
 # Manual backup trigger only — the every-10-minute schedule lives in the
-# sinc-cron worker service on Railway (node-cron in scripts/cron.ts).
+# sinc-cron service on Railway (one run of scripts/cron.mts per start).
 on:
   workflow_dispatch:
 
@@ -14,4 +14,4 @@ jobs:
           curl -sS -X POST -f \
             -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
             "${{ secrets.APP_URL }}/api/cron/sync" \
-            --max-time 300
+            --max-time 600
