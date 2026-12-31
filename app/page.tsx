@@ -1,67 +1,35 @@
-import { RouterLink } from "@/components/RouterLink";
 import { redirect } from "next/navigation";
-import { getSessionUser } from "@/lib/auth";
-import { Button } from "@astryxdesign/core/Button";
+import { Heading } from "@astryxdesign/core/Heading";
 import { HStack } from "@astryxdesign/core/HStack";
-import { List } from "@astryxdesign/core/List";
-import { ListItem } from "@astryxdesign/core/List";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import { Button } from "@/components/sinc/Button";
+import { SignedOutFrame } from "@/components/sinc/Frames";
+import { getSessionUser } from "@/lib/auth";
 
-const STEPS = [
-  {
-    n: "01",
-    title: "Connect",
-    body: "Link Spotify and Apple Music.",
-  },
-  {
-    n: "02",
-    title: "Pick",
-    body: "Mirror one playlist, or link a pair.",
-  },
-  {
-    n: "03",
-    title: "Done",
-    body: "New songs appear on both sides.",
-  },
-];
-
-export default async function Home() {
-  const user = await getSessionUser();
-  if (user) redirect("/dashboard");
+export default async function HomePage() {
+  if (await getSessionUser()) redirect("/dashboard");
 
   return (
-    <VStack gap={8}>
-      <VStack gap={4}>
-        <h1>
-          <Text type="display-2" textWrap="balance">
-            The same playlists, on both services.
+    <SignedOutFrame background="artwork">
+      <HStack hAlign="center" vAlign="center" className="h-82 w-full flex-auto overflow-hidden lg:h-60">
+        <picture className="contents">
+          <source media="(min-width: 64rem)" srcSet="/art/hero.webp" width={1248} height={520} />
+          <img src="/art/hero-phone.webp" alt="" width={390} height={330} className="max-w-none shrink-0" />
+        </picture>
+      </HStack>
+      <VStack gap={4} className="mx-auto w-full max-w-160 shrink-0 px-4 pb-8 tall:pb-16 lg:mx-0 lg:max-w-none lg:px-page-edge">
+        <Heading level={1} textWrap="balance" className="text-3xl lg:max-w-240 lg:text-4xl">
+          Sync your playlists <br className="max-lg:hidden" />
+          across streaming platforms
+        </Heading>
+        <VStack gap={8} className="lg:items-start">
+          <Text color="body" textWrap="pretty" display="block">
+            Keep a playlist in sync on Spotify and Apple&nbsp;Music. sinc checks for new songs every 10 minutes.
           </Text>
-        </h1>
-        <Text type="large" color="secondary">
-          playlist-sync copies new additions between Spotify and Apple Music. Additive only — nothing
-          is ever deleted.
-        </Text>
-        <HStack gap={2}>
-          <Button label="Get started" variant="primary" href="/signup" as={RouterLink} />
-          <Button label="Log in" variant="secondary" href="/login" as={RouterLink} />
-        </HStack>
+          <Button label="Create account" variant="primary" size="lg" href="/signup" className="lg:px-6" />
+        </VStack>
       </VStack>
-
-      <List hasDividers>
-        {STEPS.map((s) => (
-          <ListItem
-            key={s.n}
-            label={s.title}
-            description={s.body}
-            startContent={
-              <Text type="supporting" color="secondary">
-                {s.n}
-              </Text>
-            }
-          />
-        ))}
-      </List>
-    </VStack>
+    </SignedOutFrame>
   );
 }

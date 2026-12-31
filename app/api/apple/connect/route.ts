@@ -8,6 +8,7 @@ import { validateAppleConnection } from "@/lib/providers";
 import { refreshProviderPlaylists } from "@/lib/sync/groups";
 import { getAppleAdapter } from "@/lib/providers";
 import { log } from "@/lib/log";
+import type { ConnectError } from "@/lib/connect";
 
 /**
  * Receives the Music User Token obtained via MusicKit on the Web and stores it
@@ -17,17 +18,23 @@ export async function POST(req: NextRequest) {
   const user = await requireUser().catch(() => null);
   if (!user) return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
 
-  const body = (await req.json().catch(() => null)) as { musicUserToken?: string } | null;
+  const body = (await req.json().catch(() => null)) as { musicUserToken?: string; userId?: string } | null;
+  // Someone else signed in to sinc in this browser while the Apple Music window was open.
+  if (body?.userId !== user.id) {
+    return NextResponse.json({ error: "the sinc account changed", code: "apple_failed" satisfies ConnectError }, { status: 409 });
+  }
   const musicUserToken = body?.musicUserToken?.trim();
   if (!musicUserToken || musicUserToken.length < 20) {
-    return NextResponse.json({ error: "musicUserToken missing or malformed" }, { status: 400 });
+    return NextResponse.json({ error: "musicUserToken missing or malformed", code: "apple_rejected" satisfies ConnectError }, { status: 400 });
   }
 
   let storefront: string;
   try {
     ({ storefront } = await validateAppleConnection(user.id, musicUserToken));
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+    const { message } = err as Error;
+    const code: ConnectError = message.includes("rejected") ? "apple_rejected" : "apple_no_response";
+    return NextResponse.json({ error: message, code }, { status: 400 });
   }
 
   const db = await getDb();

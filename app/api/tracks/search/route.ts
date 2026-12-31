@@ -26,9 +26,13 @@ export async function GET(req: NextRequest) {
             durationMs: t.durationMs,
           }));
         } catch {
-          return [];
+          return null;
         }
       })
   );
-  return NextResponse.json({ results: results.flat() });
+  // One service failing still leaves the other's songs. When every search failed, "no songs" would be wrong.
+  if (results.length > 0 && results.every((songs) => songs === null)) {
+    return NextResponse.json({ error: "search failed" }, { status: 502 });
+  }
+  return NextResponse.json({ results: results.flatMap((songs) => songs ?? []) });
 }

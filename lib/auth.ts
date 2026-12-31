@@ -85,22 +85,31 @@ async function withoutQueryValues<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function signUp(email: string, password: string): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
+export type SignUpErrors = { email?: string; password?: string };
+
+export async function signUp(
+  email: string,
+  password: string
+): Promise<{ ok: true; userId: string } | { ok: false; errors: SignUpErrors }> {
   const normalized = email.trim().toLowerCase();
-  if (normalized.length > MAX_EMAIL_LENGTH || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) return { ok: false, error: "Enter a valid email address." };
-  if (password.length < 8) return { ok: false, error: "Password must be at least 8 characters." };
+  const errors: SignUpErrors = {};
+  if (normalized.length > MAX_EMAIL_LENGTH || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) errors.email = "Enter a valid email address.";
+  if (password.length < 8) errors.password = "Your password needs at least 8 characters.";
   return withoutQueryValues(async () => {
     const db = await getDb();
-    const taken = { ok: false, error: "An account with that email already exists." } as const;
-    const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, normalized)).limit(1);
-    if (existing.length > 0) return taken;
+    const taken = "An account with this email already exists. Log in, or use a different email.";
+    if (!errors.email) {
+      const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, normalized)).limit(1);
+      if (existing.length > 0) errors.email = taken;
+    }
+    if (errors.email || errors.password) return { ok: false, errors };
     const id = crypto.randomUUID();
     const created = await db
       .insert(users)
       .values({ id, email: normalized, passwordHash: await hashPassword(password) })
       .onConflictDoNothing()
       .returning({ id: users.id });
-    if (created.length === 0) return taken;
+    if (created.length === 0) return { ok: false, errors: { email: taken } };
     await createSession(id);
     return { ok: true, userId: id };
   });

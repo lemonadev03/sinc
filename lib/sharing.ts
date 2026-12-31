@@ -89,12 +89,10 @@ export async function getShareBySlug(slug: string) {
         revokedAt: playlistShares.revokedAt,
         canonicalId: canonicalPlaylists.id,
         name: canonicalPlaylists.name,
-        ownerId: users.id,
-        ownerEmail: users.email,
+        ownerId: playlistShares.createdByUserId,
       })
       .from(playlistShares)
       .innerJoin(canonicalPlaylists, eq(canonicalPlaylists.id, playlistShares.canonicalPlaylistId))
-      .innerJoin(users, eq(users.id, playlistShares.createdByUserId))
       .where(eq(playlistShares.slug, slug))
       .limit(1)
   )[0];
@@ -221,37 +219,6 @@ export async function importShared(
   });
 }
 
-export async function getFollowForOwnCanonical(userId: string, ownCanonicalId: string) {
-  const db = await getDb();
-  const owned = (
-    await db
-      .select({ id: canonicalPlaylists.id })
-      .from(canonicalPlaylists)
-      .where(and(eq(canonicalPlaylists.id, ownCanonicalId), eq(canonicalPlaylists.userId, userId)))
-      .limit(1)
-  )[0];
-  if (!owned) return null;
-  return (
-    (
-      await db
-        .select({
-          id: playlistFollows.id,
-          sourceCanonicalPlaylistId: playlistFollows.sourceCanonicalPlaylistId,
-          detachedAt: playlistFollows.detachedAt,
-          ownerEmail: users.email,
-        })
-        .from(playlistFollows)
-        .innerJoin(
-          canonicalPlaylists,
-          eq(canonicalPlaylists.id, playlistFollows.sourceCanonicalPlaylistId)
-        )
-        .innerJoin(users, eq(users.id, canonicalPlaylists.userId))
-        .where(eq(playlistFollows.followerCanonicalPlaylistId, ownCanonicalId))
-        .limit(1)
-    )[0] ?? null
-  );
-}
-
 export async function detachFollow(userId: string, ownCanonicalId: string) {
   const db = await getDb();
   await db
@@ -346,6 +313,7 @@ export async function suggestTrack(
   });
 }
 
+/** Suggestions waiting for the owner's answer, newest first. */
 export async function listSuggestions(ownerUserId: string, canonicalPlaylistId: string) {
   const db = await getDb();
   const owned = (
@@ -371,7 +339,7 @@ export async function listSuggestions(ownerUserId: string, canonicalPlaylistId: 
     })
     .from(trackSuggestions)
     .innerJoin(users, eq(users.id, trackSuggestions.suggesterUserId))
-    .where(eq(trackSuggestions.canonicalPlaylistId, canonicalPlaylistId))
+    .where(and(eq(trackSuggestions.canonicalPlaylistId, canonicalPlaylistId), eq(trackSuggestions.status, "pending")))
     .orderBy(desc(trackSuggestions.createdAt))
     .limit(50);
 }

@@ -3,13 +3,17 @@ import { NextRequest } from "next/server";
 import { GET } from "@/app/api/auth/spotify/callback/route";
 import { POST } from "@/app/api/apple/connect/route";
 import { musicConnections, providerLimits } from "@/db/schema";
+import { CONNECT_FROM_COOKIE } from "@/lib/connect";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { getSpotifyAdapter, getAppleAdapter } from "@/lib/providers";
 import { makeTestDb, seedConnection, seedUser } from "./helpers";
 
-const session = vi.hoisted(() => ({ id: "", state: "", signedInAs: undefined as string | undefined }));
+const session = vi.hoisted(() => ({ id: "", state: "", from: "", signedInAs: undefined as string | undefined }));
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ get: () => ({ value: session.state }), delete: vi.fn() }),
+  cookies: async () => ({
+    get: (name: string) => ({ value: name === CONNECT_FROM_COOKIE ? session.from : session.state }),
+    delete: vi.fn(),
+  }),
 }));
 vi.mock("@/lib/auth", () => ({ requireUser: async () => session, getSessionUser: async () => ({ id: session.signedInAs ?? session.id }) }));
 vi.mock("@/lib/providers/apple", async (actual) => ({
@@ -102,8 +106,26 @@ it("resets authorization time on an existing Spotify callback", async () => {
     .mockResolvedValueOnce(Response.json({ id: "me" }))
     .mockResolvedValueOnce(Response.json({ items: [] }));
   const response = await GET(new NextRequest(`http://localhost/callback?state=${session.state}&code=test`));
-  expect(response.headers.get("location")).toContain("connected=spotify");
+  expect(new URL(response.headers.get("location")!).pathname).toBe("/settings/connections");
   expect((await read()).connectedAt.getTime()).toBeGreaterThan(0);
+});
+
+it.each([
+  ["/connect?next=%2Fshared%2Fabc", "", "/connect?next=%2Fshared%2Fabc"],
+  ["/connect?next=%2Fshared%2Fabc", "access_denied", "/connect?next=%2Fshared%2Fabc&error=spotify_cancelled"],
+  ["/onboarding", "server_error", "/onboarding?error=spotify_failed"],
+  ["https://example.com", "", "/settings/connections"],
+])("returns from Spotify to %s", async (from, error, expected) => {
+  await setup("spotify");
+  session.from = from;
+  http.mockResolvedValueOnce(Response.json({ access_token: "new" }))
+    .mockResolvedValueOnce(Response.json({ id: "me" }))
+    .mockResolvedValueOnce(Response.json({ items: [] }));
+  const answer = error ? `error=${error}` : "code=test";
+  const response = await GET(new NextRequest(`http://localhost/callback?state=${session.state}&${answer}`));
+  session.from = "";
+  const location = new URL(response.headers.get("location")!);
+  expect(location.pathname + location.search).toBe(expected);
 });
 
 it("refuses a Spotify sign-in that was started by someone else", async () => {
@@ -141,7 +163,7 @@ it("keeps a working Apple token and storefront during a reconnect outage", async
   const { read } = await setup("apple");
   http.mockRejectedValue(new Error("sensitive network error"));
   const response = await POST(new NextRequest("http://localhost/apple", {
-    method: "POST", body: JSON.stringify({ musicUserToken: "replacement-candidate-token" }),
+    method: "POST", body: JSON.stringify({ musicUserToken: "replacement-candidate-token", userId: session.id }),
   }));
   expect(response.status).toBe(400);
   expect((await response.json()).error).toContain("try again later");
@@ -163,4 +185,15 @@ it.each(["QUOTA_EXCEEDED", "rate_limited"])("persists %s across adapters until e
   expect(limit.retryAt.getTime()).toBeGreaterThan(Date.now() + 3500000);
   await db.update(providerLimits).set({ retryAt: new Date(0) });
   await expect(request()).resolves.toEqual([]);
+});
+
+it("doesn't save an Apple sign-in to a sinc account that didn't start it", async () => {
+  const { read } = await setup("apple");
+  const response = await POST(new NextRequest("http://localhost/apple", {
+    method: "POST", body: JSON.stringify({ musicUserToken: "someone-elses-token-1234", userId: "another-account" }),
+  }));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: "apple_failed" });
+  expect(decryptSecret((await read()).musicUserTokenEncrypted!)).toBe("working");
+  expect(http).not.toHaveBeenCalled();
 });
