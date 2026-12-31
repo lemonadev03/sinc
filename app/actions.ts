@@ -16,7 +16,11 @@ import {
   startSync,
   type CreateGroupOptions,
 } from "@/lib/sync/groups";
+import { log } from "@/lib/log";
+import { copyFailure, requestFailure } from "@/lib/playlists/service-failure";
 import { returnPath } from "@/lib/return-path";
+import { SERVICES } from "@/lib/services";
+import { summarizeError } from "@/lib/sync/engine";
 
 export type ActionState = { error?: string; ok?: boolean; message?: string };
 export type AuthState = { error?: string; fieldErrors?: { email?: string; password?: string } };
@@ -46,33 +50,47 @@ export async function logoutAction(): Promise<void> {
   redirect("/");
 }
 
-export async function refreshPlaylistsAction(): Promise<void> {
+/** Reads the person's playlists from each connected service again. One service failing doesn't stop the other. */
+export async function refreshPlaylistsAction(): Promise<ActionState> {
   const user = await requireUser();
-  const adapters = await getAdaptersForUser(user.id);
-  for (const [provider, adapter] of Object.entries(adapters)) {
-    if (adapter) await refreshProviderPlaylists(user.id, provider as "spotify" | "apple", adapter);
+  const errors: unknown[] = [];
+  try {
+    const adapters = await getAdaptersForUser(user.id);
+    for (const service of SERVICES) {
+      const adapter = adapters[service];
+      if (adapter) await refreshProviderPlaylists(user.id, service, adapter).catch((error) => errors.push(error));
+    }
+  } catch (error) {
+    errors.push(error);
   }
   revalidatePath("/playlists");
   revalidatePath("/onboarding");
+  return errors.length > 0 ? { error: requestFailure(errors) } : { ok: true };
 }
 
+/** Syncs one playlist with a new copy on the other service, or two playlists with each other. */
 export async function createGroupAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
   const user = await requireUser();
-  const mode = String(formData.get("mode") ?? "pair");
-  const rowIds = String(formData.get("rowIds") ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const ids = formData.getAll("playlist").map(String).filter(Boolean);
 
+  const [source] = await (await getDb())
+    .select({ provider: providerPlaylists.provider, name: providerPlaylists.name })
+    .from(providerPlaylists)
+    .where(and(eq(providerPlaylists.id, ids[0] ?? ""), eq(providerPlaylists.userId, user.id)));
+  const copying = ids.length === 1 && source !== undefined;
   let result;
-  if (mode === "mirror") {
-    result = await createSyncGroupWithMirror(user.id, rowIds[0], inBackground);
-  } else {
-    result = await createSyncGroup(user.id, { providerPlaylistRowIds: rowIds }, undefined, inBackground);
+  try {
+    result = copying
+      ? await createSyncGroupWithMirror(user.id, ids[0], inBackground)
+      : await createSyncGroup(user.id, { providerPlaylistRowIds: ids }, undefined, inBackground);
+  } catch (error) {
+    log.error("could not add a playlist", { err: summarizeError(error) });
+    return { error: copying ? copyFailure(error, source.provider === "spotify" ? "apple" : "spotify", source.name) : requestFailure([error]) };
   }
   if (!result.ok) return { error: result.error };
   revalidatePath("/dashboard");
   revalidatePath("/playlists");
+  revalidatePath("/onboarding");
   redirect(`/playlists/${result.canonicalPlaylistId}`);
 }
 

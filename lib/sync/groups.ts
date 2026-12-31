@@ -6,6 +6,7 @@ import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists 
 import { log } from "../log";
 import type { MusicProviderAdapter, Provider } from "../providers/types";
 import { getAdaptersForUser } from "../providers";
+import { unconfirmedCopy } from "../playlists/service-failure";
 import { summarizeError, syncCanonicalPlaylist, wasNotProcessed, type SyncOutcome, type SyncTrigger } from "./engine";
 import { MIRROR_DESCRIPTION } from "../sharing";
 
@@ -28,8 +29,11 @@ export async function refreshProviderPlaylists(
   const remote = await adapter.listPlaylists();
   if (!remote.length) return 0;
   const remoteIds = new Set(remote.map((p) => p.providerPlaylistId));
+  const scannedAt = Date.now();
 
-  for (const p of remote) {
+  for (const [position, p] of remote.entries()) {
+    // A millisecond apart, newest first: lists of playlists keep the service's own order.
+    const lastScannedAt = new Date(scannedAt - position);
     await db
       .insert(providerPlaylists)
       .values({
@@ -44,7 +48,7 @@ export async function refreshProviderPlaylists(
         ownerExternalId: p.ownerExternalId,
         providerRevision: p.providerRevision,
         trackCount: p.trackCount,
-        lastScannedAt: new Date(),
+        lastScannedAt,
       })
       .onConflictDoUpdate({
         target: [providerPlaylists.userId, providerPlaylists.provider, providerPlaylists.providerPlaylistId],
@@ -59,7 +63,7 @@ export async function refreshProviderPlaylists(
           trackCount: sql`case when exists (
             select 1 from ${playlistLinks} where ${playlistLinks.providerPlaylistId} = ${providerPlaylists.id}
           ) then ${providerPlaylists.trackCount} else ${p.trackCount} end`,
-          lastScannedAt: new Date(),
+          lastScannedAt,
           archivedAt: null,
           musicConnectionId: conn.id,
         },
@@ -83,8 +87,8 @@ export type CreateGroupResult = { ok: true; canonicalPlaylistId: string } | { ok
 
 type GroupRequest = { ids: string[]; name?: string; mirror?: boolean } | { canonicalId: string; provider: Provider };
 
-const linked = { ok: false, error: "This playlist is already linked." } as const;
-const unavailable = { ok: false, error: "Playlist not found for this account." } as const;
+const linked = { ok: false, error: "This playlist is already synced." } as const;
+const unavailable = { ok: false, error: "This playlist is no longer in your list. Select Refresh list and try again." } as const;
 
 function mirrorId(source: string, provider: string) {
   return (
@@ -140,7 +144,7 @@ async function prepareGroup(
         .for("update");
       if (rows.length !== request.ids.length || rows.some((r) => r.archivedAt)) return unavailable;
       if (new Set(rows.map((r) => r.provider)).size !== rows.length) {
-        return { ok: false, error: "Pick at most one playlist per provider." };
+        return { ok: false, error: "Select one playlist from each service." };
       }
       const [existing] = await tx
         .select()
@@ -160,7 +164,7 @@ async function prepareGroup(
         );
         const pending = await tx.select().from(providerPlaylists).where(inArray(providerPlaylists.id, reservations));
         if (pending.some((r) => !ids.includes(r.id) && r.providerPlaylistId === r.id)) {
-          return { ok: false, error: "The matching playlist is still being created. Please wait a few minutes and try again." };
+          return { ok: false, error: "The copy of this playlist is still being created. Try again in a few minutes." };
         }
       }
     }
@@ -191,7 +195,7 @@ async function prepareGroup(
         return { id, name, adapter };
       }
       if (saved.userId !== userId || saved.musicConnectionId !== conn.id || saved.archivedAt) {
-        return { ok: false, error: "We couldn't confirm that the matching playlist was created. If you see it in your music app, select both playlists here to link them." };
+        return { ok: false, error: unconfirmedCopy(mirror, name) };
       }
       const [used] = await tx.select().from(playlistLinks).where(eq(playlistLinks.providerPlaylistId, id));
       if (used) return linked;

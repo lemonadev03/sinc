@@ -4,9 +4,9 @@ import { Message } from "@/components/sinc/Message";
 import { ServiceSection } from "@/components/sinc/settings/ServiceSection";
 import { SettingsFrame } from "@/components/sinc/settings/SettingsFrame";
 import { getSessionUser } from "@/lib/auth";
+import { connectFailure } from "@/lib/connect";
 import { getConnections } from "@/lib/playlists/data";
 import { SERVICES } from "@/lib/services";
-import { signInFailure } from "@/lib/sign-in-errors";
 import { getTimeZone } from "@/lib/time-zone";
 
 /** `?error=` comes from a sign-in that failed. */
@@ -16,7 +16,7 @@ export default async function ConnectionsPage({ searchParams }: { searchParams: 
   const [{ error }, connections, timeZone] = await Promise.all([searchParams, getConnections(user.id), getTimeZone()]);
 
   const connectionTo = (provider: (typeof SERVICES)[number]) => connections.find((c) => c.provider === provider);
-  const failure = signInFailure(error, connections.map((c) => c.provider));
+  const failure = connectFailure(error, connections.map((c) => c.provider));
   const next = SERVICES.find((provider) => connectionTo(provider)?.needsReconnect !== false);
 
   return (

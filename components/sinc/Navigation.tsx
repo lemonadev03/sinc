@@ -45,7 +45,7 @@ export function TabBar() {
     <VStack
       as="nav"
       aria-label="Main"
-      className={`fixed inset-x-0 bottom-0 z-20 min-h-21 border-t bg-surface px-1 pt-2 pb-8 group-has-[[data-pinned-bar]]/frame:border-transparent lg:hidden ${more ? "border-transparent" : "border-border"}`}
+      className={`fixed inset-x-0 bottom-0 z-20 min-h-21 border-t bg-surface px-1 pt-2 pb-8 group-has-[[data-pinned-bar]]/frame:border-border lg:hidden ${more ? "border-transparent" : "border-border"}`}
     >
       <Fade className="group-has-[[data-pinned-bar]]/frame:hidden" />
       <HStack className="mx-auto w-full max-w-160">
@@ -54,7 +54,7 @@ export function TabBar() {
             key={href}
             href={href}
             aria-current={isCurrent ? "page" : undefined}
-            className={`focus-ring flex min-h-11 min-w-0 flex-1 flex-col items-center gap-1 rounded-md text-center text-sm ${isCurrent ? "font-semibold text-primary" : "font-medium text-secondary"}`}
+            className={`focus-ring flex min-h-11 flex-1 flex-col items-center gap-1 rounded-md text-center text-sm whitespace-nowrap ${isCurrent ? "font-semibold text-primary" : "font-medium text-secondary"}`}
           >
             <Icon name={isCurrent ? current : icon} />
             {label}

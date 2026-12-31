@@ -8,7 +8,7 @@ import { validateAppleConnection } from "@/lib/providers";
 import { refreshProviderPlaylists } from "@/lib/sync/groups";
 import { getAppleAdapter } from "@/lib/providers";
 import { log } from "@/lib/log";
-import type { SignInError } from "@/lib/sign-in-errors";
+import type { ConnectError } from "@/lib/connect";
 
 /**
  * Receives the Music User Token obtained via MusicKit on the Web and stores it
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as { musicUserToken?: string } | null;
   const musicUserToken = body?.musicUserToken?.trim();
   if (!musicUserToken || musicUserToken.length < 20) {
-    return NextResponse.json({ error: "musicUserToken missing or malformed", code: "apple_rejected" satisfies SignInError }, { status: 400 });
+    return NextResponse.json({ error: "musicUserToken missing or malformed", code: "apple_rejected" satisfies ConnectError }, { status: 400 });
   }
 
   let storefront: string;
@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
     ({ storefront } = await validateAppleConnection(user.id, musicUserToken));
   } catch (err) {
     const { message } = err as Error;
-    const code: SignInError = message.includes("rejected") ? "apple_rejected" : "apple_failed";
+    const code: ConnectError = message.includes("rejected") ? "apple_rejected" : "apple_no_response";
     return NextResponse.json({ error: message, code }, { status: 400 });
   }
 

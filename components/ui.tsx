@@ -1,5 +1,4 @@
 import { Badge } from "@astryxdesign/core/Badge";
-import { EmptyState as AstryxEmptyState } from "@astryxdesign/core/EmptyState";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
@@ -49,10 +48,6 @@ export function Ago({ date, short }: { date: Date | null | undefined; short?: bo
 
 export function CountBadge({ count }: { count: number }) {
   return <Badge variant="neutral" label={String(count)} />;
-}
-
-export function EmptyState({ title, body, action }: { title: string; body?: string; action?: React.ReactNode }) {
-  return <AstryxEmptyState title={title} description={body} actions={action} />;
 }
 
 export { Timestamp };
