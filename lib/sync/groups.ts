@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import type { AppDb } from "@/db";
 import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists } from "@/db/schema";
+import { COPY_ID } from "../constants";
 import { log } from "../log";
 import type { MusicProviderAdapter, Provider } from "../providers/types";
 import { getAdaptersForUser } from "../providers";
@@ -84,11 +85,17 @@ export type CreateGroupResult = { ok: true; canonicalPlaylistId: string } | { ok
 type GroupRequest = { ids: string[]; name?: string; mirror?: boolean } | { canonicalId: string; provider: Provider };
 
 const linked = { ok: false, error: "This playlist is already linked." } as const;
+/** An earlier request to create the copy got no clear answer, so it isn't sent again. */
+export const unconfirmed = {
+  ok: false,
+  error:
+    "We couldn't confirm that the matching playlist was created. If you see it in your music app, select both playlists here to link them.",
+} as const;
 const unavailable = { ok: false, error: "Playlist not found for this account." } as const;
 
 function mirrorId(source: string, provider: string) {
   return (
-    "mirror:" +
+    COPY_ID +
     createHash("sha256")
       .update(source + ":" + provider)
       .digest("hex")
@@ -191,7 +198,7 @@ async function prepareGroup(
         return { id, name, adapter };
       }
       if (saved.userId !== userId || saved.musicConnectionId !== conn.id || saved.archivedAt) {
-        return { ok: false, error: "We couldn't confirm that the matching playlist was created. If you see it in your music app, select both playlists here to link them." };
+        return unconfirmed;
       }
       const [used] = await tx.select().from(playlistLinks).where(eq(playlistLinks.providerPlaylistId, id));
       if (used) return linked;
@@ -258,6 +265,8 @@ export type CreateGroupOptions = {
    * running sync here. Without this, creating a group waits for the first sync.
    */
   inBackground?: (finished: Promise<unknown>) => void;
+  /** Leave the first sync to the caller, who has more to add before it runs. */
+  withoutSync?: boolean;
 };
 
 async function createGroup(
@@ -297,7 +306,7 @@ async function createGroup(
     if ((failure.cause?.code ?? failure.code) === "23505") return linked;
     throw err;
   }
-  if (!result.ok) return result;
+  if (!result.ok || options.withoutSync) return result;
   const trigger = "canonicalId" in request ? "manual" : "onboarding";
   const syncAdapters = adapters ?? (await getAdaptersForUser(userId));
   if (options.inBackground) {

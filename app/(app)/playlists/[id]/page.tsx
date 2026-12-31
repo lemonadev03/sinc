@@ -1,388 +1,82 @@
 import { notFound, redirect } from "next/navigation";
-import { and, desc, eq, inArray } from "drizzle-orm";
-import { getDb } from "@/db";
-import {
-  canonicalPlaylistTracks,
-  canonicalPlaylists,
-  canonicalTracks,
-  playlistLinks,
-  providerPlaylists,
-  syncRuns,
-  trackMappings,
-  unmatchedTracks,
-} from "@/db/schema";
-import { getSessionUser } from "@/lib/auth";
-import { ProviderToken, SyncStatus, Ago } from "@/components/ui";
-import { SubmitButton } from "@/components/SubmitButton";
-import { SuggestBox } from "@/components/SuggestBox";
-import { SyncRunsTable } from "@/components/SyncRunsTable";
-import {
-  syncNowAction,
-  toggleSyncAction,
-  shareAction,
-  detachFollowAction,
-  suggestionDecisionAction,
-  createMirrorAction,
-} from "@/app/actions";
-import { getFollowForOwnCanonical, listSuggestions } from "@/lib/sharing";
-import { getAppUrl } from "@/lib/config";
-import { musicConnections, playlistShares } from "@/db/schema";
-import { Banner } from "@astryxdesign/core/Banner";
-import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
-import { Heading } from "@astryxdesign/core/Heading";
-import { HStack } from "@astryxdesign/core/HStack";
-import { List } from "@astryxdesign/core/List";
-import { ListItem } from "@astryxdesign/core/List";
-import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
-import { VStack } from "@astryxdesign/core/VStack";
+import { EmptySection } from "@/components/sinc/EmptyState";
+import { ActivityRows } from "@/components/sinc/playlist/ActivityRows";
+import { PlaylistHeader } from "@/components/sinc/playlist/PlaylistHeader";
+import { PlaylistTabs } from "@/components/sinc/playlist/PlaylistTabs";
+import { SongRows } from "@/components/sinc/playlist/SongRows";
+import { SuggestionRows } from "@/components/sinc/playlist/SuggestionRows";
+import { RefreshWhileSyncing } from "@/components/sinc/RefreshWhileSyncing";
+import { getSessionUser } from "@/lib/auth";
+import { getAppUrl } from "@/lib/config";
+import { getConnections, getPlaylists, getRetryAt, type PlaylistSummary } from "@/lib/playlists/data";
+import { getActivity, getNotFound, getShareSlug, getSongs } from "@/lib/playlists/detail";
+import { missingServices, playlistMessage } from "@/lib/playlists/message";
+import { listSuggestions } from "@/lib/sharing";
+import { getTimeZone } from "@/lib/time-zone";
 
-export default async function CanonicalPlaylistPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function PlaylistPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
   if (!user) redirect("/login");
   const { id } = await params;
 
-  const db = await getDb();
-  const canonical = (
-    await db
-      .select()
-      .from(canonicalPlaylists)
-      .where(and(eq(canonicalPlaylists.id, id), eq(canonicalPlaylists.userId, user.id)))
-      .limit(1)
-  )[0];
-  if (!canonical) notFound();
+  const now = new Date();
+  const [connections, timeZone] = await Promise.all([getConnections(user.id), getTimeZone()]);
+  const [playlists, retryAt] = await Promise.all([getPlaylists(user.id, connections, now), getRetryAt(now)]);
+  const playlist = playlists.find((p) => p.id === id);
+  if (!playlist) notFound();
+  const [suggestions, shareSlug] = await Promise.all([listSuggestions(user.id, id), getShareSlug(id)]);
 
-  const links = await db
-    .select({
-      provider: providerPlaylists.provider,
-      name: providerPlaylists.name,
-      externalUrl: providerPlaylists.externalUrl,
-      providerPlaylistId: providerPlaylists.providerPlaylistId,
-      editable: providerPlaylists.editable,
-      archivedAt: providerPlaylists.archivedAt,
-    })
-    .from(playlistLinks)
-    .innerJoin(providerPlaylists, eq(providerPlaylists.id, playlistLinks.providerPlaylistId))
-    .where(eq(playlistLinks.canonicalPlaylistId, id));
-
-  const trackRows = await db
-    .select({
-      canonicalTrackId: canonicalPlaylistTracks.canonicalTrackId,
-      position: canonicalPlaylistTracks.position,
-      firstSeenProvider: canonicalPlaylistTracks.firstSeenProvider,
-      title: canonicalTracks.displayTitle,
-      artist: canonicalTracks.displayArtist,
-      isrc: canonicalTracks.isrc,
-      dedupeKey: canonicalTracks.dedupeKey,
-    })
-    .from(canonicalPlaylistTracks)
-    .innerJoin(canonicalTracks, eq(canonicalTracks.id, canonicalPlaylistTracks.canonicalTrackId))
-    .where(eq(canonicalPlaylistTracks.canonicalPlaylistId, id))
-    .orderBy(canonicalPlaylistTracks.position);
-
-  const mappings = trackRows.length
-    ? await db
-        .select()
-        .from(trackMappings)
-        .where(inArray(trackMappings.canonicalTrackId, trackRows.map((t) => t.canonicalTrackId)))
-    : [];
-  const mappingMap = new Map<string, { spotify?: string; apple?: string }>();
-  for (const m of mappings) {
-    const entry = mappingMap.get(m.canonicalTrackId) ?? {};
-    entry[m.provider as "spotify" | "apple"] = m.matchMethod;
-    mappingMap.set(m.canonicalTrackId, entry);
+  const panels = [
+    { value: "songs", label: "All songs", content: <AllSongs playlist={playlist} /> },
+    { value: "not-found", label: "Not found", content: <NotFound playlist={playlist} /> },
+    { value: "activity", label: "Activity", content: <Activity playlistId={id} now={now} timeZone={timeZone} /> },
+  ];
+  if (suggestions?.length) {
+    const content = <SuggestionRows playlistId={id} suggestions={suggestions} />;
+    panels.splice(2, 0, { value: "suggestions", label: `Suggestions ${suggestions.length}`, content });
   }
 
-  const runs = await db
-    .select()
-    .from(syncRuns)
-    .where(eq(syncRuns.canonicalPlaylistId, id))
-    .orderBy(desc(syncRuns.startedAt))
-    .limit(10);
-
-  const unmatched = await db
-    .select({
-      id: unmatchedTracks.id,
-      sourceProvider: unmatchedTracks.sourceProvider,
-      reason: unmatchedTracks.reason,
-      canonicalTrackId: unmatchedTracks.canonicalTrackId,
-      displayLabel: unmatchedTracks.displayLabel,
-      title: canonicalTracks.displayTitle,
-      artist: canonicalTracks.displayArtist,
-    })
-    .from(unmatchedTracks)
-    .leftJoin(canonicalTracks, eq(canonicalTracks.id, unmatchedTracks.canonicalTrackId))
-    .where(and(eq(unmatchedTracks.canonicalPlaylistId, id), eq(unmatchedTracks.status, "open")))
-    .orderBy(desc(unmatchedTracks.lastAttemptAt));
-
-  // sharing state
-  const follow = await getFollowForOwnCanonical(user.id, id);
-  const suggestions = await listSuggestions(user.id, id);
-  const share = (
-    await db.select().from(playlistShares).where(eq(playlistShares.canonicalPlaylistId, id)).limit(1)
-  )[0];
-  const connections = await db
-    .select({ provider: musicConnections.provider })
-    .from(musicConnections)
-    .where(eq(musicConnections.userId, user.id));
-  const connectedProviders = new Set(connections.map((c) => c.provider));
-  const linkedProviders = new Set(links.map((l) => l.provider));
-  const pendingSuggestions = (suggestions ?? []).filter((s) => s.status === "pending");
-  const lastFailed = runs.find((r) => r.status === "error" || r.status === "partial");
-
   return (
-    <VStack gap={6}>
-      <HStack hAlign="between" vAlign="start" wrap="wrap">
-        <VStack gap={1}>
-          <HStack gap={3} vAlign="center" wrap="wrap">
-            <Heading level={1}>{canonical.name}</Heading>
-            <SyncStatus status={canonical.lastSyncStatus} />
-          </HStack>
-          <Text color="secondary">
-            {trackRows.length} {trackRows.length === 1 ? "track" : "tracks"} ·{" "}
-            {canonical.syncEnabled ? "On" : "Paused"} · <Ago date={canonical.lastSyncCompletedAt} />
-          </Text>
-        </VStack>
-        <HStack gap={2}>
-          <form action={syncNowAction}>
-            <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-            <SubmitButton label="Sync now" pendingLabel="Syncing" variant="primary" />
-          </form>
-          <form action={toggleSyncAction}>
-            <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-            <input type="hidden" name="enabled" value={canonical.syncEnabled ? "false" : "true"} />
-            <SubmitButton label={canonical.syncEnabled ? "Pause" : "Resume"} pendingLabel="Saving" />
-          </form>
-        </HStack>
-      </HStack>
-
-      {canonical.lastSyncStatus === "error" && lastFailed?.errorSummary && (
-        <Banner
-          status="error"
-          title="Last sync failed"
-          description={`${lastFailed.errorSummary} · ${lastFailed.trigger} run`}
-        />
-      )}
-
-      <List hasDividers>
-        {links.map((l) => (
-          <ListItem
-            key={l.providerPlaylistId}
-            label={l.name}
-            description={!l.editable ? "Read-only" : undefined}
-            startContent={<ProviderToken provider={l.provider} />}
-            endContent={
-              l.externalUrl ? (
-                <Button label="Open" variant="ghost" size="sm" href={l.externalUrl} target="_blank" rel="noreferrer" />
-              ) : undefined
-            }
-          />
-        ))}
-        {(["spotify", "apple"] as const)
-          .filter((p) => !linkedProviders.has(p) && connectedProviders.has(p))
-          .map((p) => (
-            <ListItem
-              key={p}
-              label={p === "spotify" ? "Spotify" : "Apple Music"}
-              description="No copy yet"
-              startContent={<ProviderToken provider={p} />}
-              endContent={
-                <form action={createMirrorAction}>
-                  <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-                  <input type="hidden" name="provider" value={p} />
-                  <SubmitButton label="Create mirror" pendingLabel="Creating" size="sm" />
-                </form>
-              }
-            />
-          ))}
-      </List>
-
-      {follow && (
-        <Card>
-          <HStack hAlign="between" vAlign="center">
-            <VStack gap={1}>
-              <Text weight="medium">
-                {follow.detachedAt ? "Detached from " : "Following "}
-                {follow.ownerEmail}
-              </Text>
-              <Text type="supporting" color="secondary">
-                {follow.detachedAt
-                  ? "This copy is independent now."
-                  : "New songs from the owner arrive on each sync."}
-              </Text>
-            </VStack>
-            {!follow.detachedAt && (
-              <form action={detachFollowAction}>
-                <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-                <SubmitButton label="Detach" pendingLabel="Detaching" />
-              </form>
-            )}
-          </HStack>
-        </Card>
-      )}
-
-      {follow && !follow.detachedAt && (
-        <VStack gap={3}>
-          <Heading level={2}>Suggest a song</Heading>
-          <SuggestBox canonicalPlaylistId={canonical.id} />
-        </VStack>
-      )}
-
-      {pendingSuggestions.length > 0 && (
-        <VStack gap={3}>
-          <Heading level={2}>Suggestions · {pendingSuggestions.length}</Heading>
-          <List hasDividers>
-            {pendingSuggestions.map((s) => (
-              <ListItem
-                key={s.id}
-                label={`${s.title} — ${s.artist}`}
-                description={`Suggested by ${s.suggesterEmail}`}
-                endContent={
-                  <HStack gap={2}>
-                    <form action={suggestionDecisionAction}>
-                      <input type="hidden" name="suggestionId" value={s.id} />
-                      <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-                      <input type="hidden" name="decision" value="accept" />
-                      <SubmitButton label="Accept" pendingLabel="Adding" variant="primary" size="sm" />
-                    </form>
-                    <form action={suggestionDecisionAction}>
-                      <input type="hidden" name="suggestionId" value={s.id} />
-                      <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-                      <input type="hidden" name="decision" value="dismiss" />
-                      <SubmitButton label="Dismiss" pendingLabel="Saving" variant="ghost" size="sm" />
-                    </form>
-                  </HStack>
-                }
-              />
-            ))}
-          </List>
-        </VStack>
-      )}
-
-      {unmatched.length > 0 && (
-        <VStack gap={3}>
-          <VStack gap={1}>
-            <Heading level={2}>Unmatched · {unmatched.length}</Heading>
-            <Text type="supporting" color="secondary">
-              Not found on the other service. Kept in place, retried automatically.
-            </Text>
-          </VStack>
-          <List hasDividers>
-            {unmatched.map((u) => {
-              const label = u.title ? `${u.title} — ${u.artist}` : (u.displayLabel ?? "Unknown track");
-              return (
-                <ListItem
-                  key={u.id}
-                  label={label}
-                  description={friendlyReason(u.reason)}
-                  startContent={<ProviderToken provider={u.sourceProvider} />}
-                />
-              );
-            })}
-          </List>
-        </VStack>
-      )}
-
-      <Card>
-        <HStack hAlign="between" vAlign="center" wrap="wrap">
-          <VStack gap={1}>
-            <Heading level={3}>Share</Heading>
-            {share && !share.revokedAt ? (
-              <Text type="code" color="secondary" wordBreak="break-all">
-                {getAppUrl()}/shared/{share.slug}
-              </Text>
-            ) : (
-              <Text type="supporting" color="secondary">
-                Others can follow this playlist or copy it once.
-              </Text>
-            )}
-          </VStack>
-          {share && !share.revokedAt ? (
-            <form action={shareAction}>
-              <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-              <input type="hidden" name="revoke" value="true" />
-              <SubmitButton label="Stop sharing" pendingLabel="Saving" variant="ghost" />
-            </form>
-          ) : (
-            <form action={shareAction}>
-              <input type="hidden" name="canonicalPlaylistId" value={canonical.id} />
-              <SubmitButton label="Create link" pendingLabel="Creating" />
-            </form>
-          )}
-        </HStack>
-      </Card>
-
-      <VStack gap={3}>
-        <Heading level={2}>Tracks · {trackRows.length}</Heading>
-        {trackRows.length === 0 ? (
-          <Text color="secondary">No tracks yet — they appear after the first sync.</Text>
-        ) : (
-        <List hasDividers>
-          {trackRows.map((t) => {
-            const m = mappingMap.get(t.canonicalTrackId) ?? {};
-            return (
-              <ListItem
-                key={t.canonicalTrackId}
-                label={t.title}
-                description={t.artist}
-                startContent={
-                  <Text type="supporting" color="secondary">
-                    {t.position}
-                  </Text>
-                }
-                endContent={
-                  <HStack gap={3}>
-                    <HStack gap={1}>
-                      <StatusDot variant={m.spotify ? "success" : "neutral"} label={m.spotify ? "On Spotify" : "Missing on Spotify"} />
-                      <Text type="supporting" color="secondary">
-                        Spotify
-                      </Text>
-                    </HStack>
-                    <HStack gap={1}>
-                      <StatusDot variant={m.apple ? "success" : "neutral"} label={m.apple ? "On Apple Music" : "Missing on Apple Music"} />
-                      <Text type="supporting" color="secondary">
-                        Apple
-                      </Text>
-                    </HStack>
-                  </HStack>
-                }
-              />
-            );
-          })}
-        </List>
-        )}
-      </VStack>
-
-      <VStack gap={3}>
-        <Heading level={2}>Activity</Heading>
-        {runs.length === 0 ? (
-          <Text color="secondary">No runs yet.</Text>
-        ) : (
-          <SyncRunsTable
-            runs={runs.map((r) => ({
-              id: r.id,
-              status: r.status,
-              startedAt: r.startedAt.toISOString(),
-              trigger: r.trigger,
-              ingested: r.ingestedCount,
-              spotify: r.spotifyAddedCount,
-              apple: r.appleAddedCount,
-              unmatched: r.unmatchedCount,
-              error: r.errorSummary,
-            }))}
-          />
-        )}
-      </VStack>
-    </VStack>
+    <>
+      <RefreshWhileSyncing active={playlist.status === "syncing"} />
+      <PlaylistHeader
+        playlist={playlist}
+        message={playlistMessage(playlist, connections, retryAt, now, timeZone)}
+        copies={missingServices(playlist, connections).canCopy.length}
+        shareUrl={shareSlug && `${getAppUrl()}/shared/${shareSlug}`}
+        now={now}
+        timeZone={timeZone}
+      />
+      <PlaylistTabs panels={panels} />
+    </>
   );
 }
 
-function friendlyReason(raw: string): string {
-  if (raw.startsWith("local file")) return "Local file — only on the original device";
-  if (raw.includes("no match on apple")) return "Not found on Apple Music";
-  if (raw.includes("no match on spotify")) return "Not found on Spotify";
-  if (raw.includes("no confident metadata match")) return "No confident match";
-  if (raw.includes("missing title/artist")) return "Missing title or artist";
-  return raw.replace(/\[\w+\]\s*/g, "");
+async function AllSongs({ playlist }: { playlist: PlaylistSummary }) {
+  const songs = await getSongs(playlist.id);
+  if (songs.length > 0) return <SongRows songs={songs} label="Songs" />;
+  return <EmptySection title={playlist.lastSyncedAt ? "No songs in this playlist" : "Songs appear here when the first sync finishes"} />;
+}
+
+async function NotFound({ playlist }: { playlist: PlaylistSummary }) {
+  const songs = await getNotFound(playlist.id);
+  if (songs.length > 0) {
+    return (
+      <>
+        <Text color="body" textWrap="pretty" display="block" className="pt-4 pb-2">
+          sinc searches again on every sync.
+        </Text>
+        <SongRows songs={songs} label="Songs not found" />
+      </>
+    );
+  }
+  const isCompared = playlist.lastSyncedAt && playlist.links.length > 1;
+  return <EmptySection title={isCompared ? "Every song is on both services" : "Songs that aren't found on a service appear here"} />;
+}
+
+async function Activity({ playlistId, now, timeZone }: { playlistId: string; now: Date; timeZone: string }) {
+  const runs = await getActivity(playlistId);
+  if (runs.length === 0) return <EmptySection title="Syncs appear here when they finish" />;
+  return <ActivityRows runs={runs} now={now} timeZone={timeZone} />;
 }

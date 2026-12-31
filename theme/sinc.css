@@ -343,6 +343,7 @@
 
   .astryx-dropdown-menu-item {
     min-height: 48px;
+    gap: 12px;
     padding-inline: 12px;
     padding-block: 0;
     border-radius: var(--radius-element);
@@ -356,7 +357,7 @@
   }
 
   .astryx-tab {
-    height: max(48px, 2.7rem);
+    height: 48px;
     padding-inline: 0;
     font-weight: 500;
   }

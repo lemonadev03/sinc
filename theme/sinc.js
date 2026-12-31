@@ -216,6 +216,7 @@ export const sincTheme = {
     "dropdown-menu-item": {
       "base": {
         "minHeight": "48px",
+        "gap": "12px",
         "paddingInline": "12px",
         "paddingBlock": "0",
         "borderRadius": "var(--radius-element)",
@@ -231,7 +232,7 @@ export const sincTheme = {
     },
     "tab": {
       "base": {
-        "height": "max(48px, 2.7rem)",
+        "height": "48px",
         "paddingInline": "0",
         "fontWeight": "500"
       },
