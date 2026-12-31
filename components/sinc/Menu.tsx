@@ -21,7 +21,7 @@ export function Menu({ items }: { items: MenuItem[] }) {
           isIconOnly: true,
           icon: <Icon name="dots-three-bold" className="size-6 translate-x-px lg:translate-x-0" />,
           variant: "secondary",
-          className: "h-11 w-11 justify-end border-transparent px-0 lg:justify-center lg:border-edge",
+          className: "size-11 justify-end border-transparent px-0 lg:size-control lg:justify-center lg:border-edge",
         }}
         hasChevron={false}
         menuWidth={264}

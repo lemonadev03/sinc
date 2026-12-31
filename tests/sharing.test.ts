@@ -223,9 +223,8 @@ describe("suggest back", () => {
       .where(eq(schema.canonicalPlaylistTracks.canonicalPlaylistId, canonicalId));
     expect(ownerTracks).toHaveLength(3);
 
-    // suggestion consumed + dismissable forever-after
-    const inbox2 = await listSuggestions(ownerId, canonicalId);
-    expect(inbox2!.filter((s) => s.status === "pending")).toHaveLength(0);
+    // an answered suggestion leaves the list
+    expect(await listSuggestions(ownerId, canonicalId)).toHaveLength(0);
     await dismissSuggestion(ownerId, suggestionId);
   });
 });

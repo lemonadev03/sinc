@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists } from "@/db/schema";
+import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists, syncRuns } from "@/db/schema";
 import { getAdaptersForUser } from "@/lib/providers";
 import {
   createMirrorForCanonical,
@@ -147,4 +147,12 @@ it("returns while the first sync runs, with the playlist already shown as syncin
   release();
   await finished;
   expect((await db.select().from(canonicalPlaylists))[0]?.lastSyncStatus).not.toBe("running");
+});
+
+it("leaves the first sync to a caller that has more copies to create", async () => {
+  const { db, user, source, apple } = await setup();
+  const playlist = await seedCanonicalGroup(db, user, [source]);
+  expect((await createMirrorForCanonical(user, playlist, "apple", { withoutSync: true })).ok).toBe(true);
+  expect(apple.createdPlaylists).toHaveLength(1);
+  expect(await db.select().from(syncRuns)).toHaveLength(0);
 });

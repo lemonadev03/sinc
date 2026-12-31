@@ -39,7 +39,8 @@ export function Dialog({
       maxHeight="calc(100dvh - 32px)"
       aria-labelledby={titleId}
     >
-      <VStack gap={6} className="w-full overflow-y-auto">
+      {/* The extra 4 around it keep focus rings from being cut off. */}
+      <VStack gap={6} className="-m-1 overflow-y-auto p-1">
         <VStack gap={2}>
           <Heading level={2} id={titleId} textWrap="pretty">
             {title}

@@ -77,7 +77,7 @@ function Search({ playlistId }: { playlistId: string }) {
 
   return (
     <VStack gap={2} className="w-full">
-      <Field label="Song or artist" onChange={setTerm} error={error} hasAutoFocus />
+      <Field label="Song or artist" onChange={setTerm} error={error} />
       {isSearch && !songs && !error && <Searching />}
       {songs?.length === 0 && (
         <Text color="body" display="block" className="py-4">

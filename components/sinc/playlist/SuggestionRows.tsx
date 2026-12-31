@@ -15,18 +15,18 @@ export function SuggestionRows({ playlistId, suggestions }: { playlistId: string
     <Rows label="Suggestions">
       {suggestions.map((song) => (
         <Row key={song.id} height="actions" className="max-lg:flex-col max-lg:items-stretch max-lg:gap-2 max-lg:py-4">
-          <VStack className="min-w-0 lg:flex-1 lg:flex-row lg:items-center lg:gap-3">
-            <Text weight="medium" wordBreak="break-word" className="min-w-0 lg:w-50 lg:shrink-0 lg:truncate">
+          <VStack className="min-w-0 lg:flex-1 lg:flex-row lg:items-center lg:gap-3 lg:py-2">
+            <Text weight="medium" wordBreak="break-word" className="min-w-0 lg:w-50 lg:shrink-0">
               {song.title}
             </Text>
-            <Text type="supporting" wordBreak="break-word" className="min-w-0 lg:w-44 lg:shrink-0 lg:truncate">
+            <Text type="supporting" wordBreak="break-word" className="min-w-0 lg:w-44 lg:shrink-0">
               {song.artist}
             </Text>
-            <Text type="supporting" className="min-w-0 wrap-anywhere lg:flex-1 lg:truncate">
+            <Text type="supporting" className="min-w-0 wrap-anywhere lg:flex-1">
               Suggested by {song.suggesterEmail}
             </Text>
           </VStack>
-          <HStack gap={4} hAlign="end" className="shrink-0">
+          <HStack gap={4} hAlign="end" vAlign="center" className="shrink-0">
             <Decision playlistId={playlistId} suggestionId={song.id} decision="dismiss">
               <TextButton busyLabel="Dismissing">
                 Dismiss<VisuallyHidden> {song.title}</VisuallyHidden>
