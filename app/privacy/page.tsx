@@ -8,7 +8,7 @@ import { getSessionUser } from "@/lib/auth";
 const SECTIONS = [
   {
     title: "What sinc stores",
-    body: "Your email, a protected version of your password, encrypted Spotify and Apple Music sign-ins, the names, songs and artists in the playlists you sync, and your sync history.",
+    body: "Your email, a protected version of your password, encrypted Spotify and Apple Music sign-ins, your Spotify username, your Apple Music country, the names of all your playlists, the songs and artists in the ones you sync, and your sync history.",
   },
   {
     title: "What sinc doesn't store",
