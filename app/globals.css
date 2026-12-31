@@ -4,10 +4,88 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "@astryxdesign/core/reset.css";
 @import "@astryxdesign/core/astryx.css";
-@import "@astryxdesign/theme-gothic/theme.css";
+@import "../theme/sinc.css";
 @import "@astryxdesign/core/tailwind-theme.css";
 @import "tailwindcss/utilities.css" layer(utilities);
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+}
+
+/* Utilities for the parts of the design Astryx has no token for. Colors come from theme/sinc.ts. */
+@theme inline {
+  --color-body-text: var(--color-text-gray);
+  --color-soft: var(--color-background-muted);
+  --color-edge: var(--color-border-emphasized);
+
+  /* text-sm 12, text-base 14, text-lg 16, text-xl 20, text-2xl 32, text-3xl 40, text-4xl 64 */
+  --text-sm--line-height: 1.33333;
+  --text-base--line-height: 1.42857;
+  --text-lg--line-height: 1.5;
+  --text-xl--line-height: 1.4;
+  --text-xl--letter-spacing: -0.02em;
+  --text-2xl--line-height: 1.25;
+  --text-2xl--letter-spacing: -0.04em;
+  --text-3xl--line-height: 1.2;
+  --text-3xl--letter-spacing: -0.05em;
+  --text-4xl--line-height: 1.125;
+  --text-4xl--letter-spacing: -0.05em;
+  --text-logo: 28px;
+  --text-logo--line-height: 1;
+  --text-logo--letter-spacing: -0.055em;
+
+  /* h-control and h-control-lg: button and field heights */
+  --spacing-control: var(--size-element-md);
+  --spacing-control-lg: var(--size-element-lg);
+  /* The sync ring's line sits this far inside its box */
+  --spacing-stroke: 1.5px;
+  /* From the window's edge to the 960 column on signed-out pages */
+  --spacing-page-edge: max(32px, calc(50vw - 480px));
+
+  /* The phone in the drawings. Smaller phones get smaller rings. */
+  --breakpoint-phone: 24.375rem;
+
+  --animate-turn: turn 1.4s linear infinite;
+  @keyframes turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+/* Room enough for the home page's full bottom margin */
+@custom-variant tall (@media (min-height: 720px));
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* A 44 px touch area around a small control, without moving anything */
+@utility hit-area {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
+@utility focus-ring {
+  &:focus-visible {
+    outline: var(--focus-outline-width) solid var(--focus-outline-color);
+    outline-offset: var(--focus-outline-offset);
+  }
+}
+
+/* The icon beside a field's error is hidden (theme/sinc.ts), so the space kept for it goes too. */
+@layer components {
+  .astryx-field-status > span {
+    gap: 0;
+  }
 }
