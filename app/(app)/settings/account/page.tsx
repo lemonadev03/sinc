@@ -1,42 +1,50 @@
+import type { ReactNode } from "react";
 import { redirect } from "next/navigation";
-import { getSessionUser } from "@/lib/auth";
-import { deleteAccountAction } from "@/app/actions";
-import { SettingsTabs } from "@/components/SettingsTabs";
-import { Banner } from "@astryxdesign/core/Banner";
-import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
-import { Heading } from "@astryxdesign/core/Heading";
+import { HStack } from "@astryxdesign/core/HStack";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
+import { logoutAction } from "@/app/actions";
+import { DeleteAccount } from "@/components/sinc/settings/DeleteAccount";
+import { SettingsFrame } from "@/components/sinc/settings/SettingsFrame";
+import { TextButton } from "@/components/sinc/TextLink";
+import { getSessionUser } from "@/lib/auth";
 
 export default async function AccountPage() {
   const user = await getSessionUser();
   if (!user) redirect("/login");
 
   return (
-    <VStack gap={5}>
-      <Heading level={1}>Settings</Heading>
-      <SettingsTabs value="account" />
-
-      <Card>
-        <VStack gap={1}>
-          <Text weight="medium">Signed in as {user.email}</Text>
-          <Text type="supporting" color="secondary">
-            Sync is additive only — removing a song never propagates.
-          </Text>
-        </VStack>
-      </Card>
-
-      <Banner
-        status="error"
-        title="Delete account"
-        description="Removes your account, credentials, playlists, and sync history. This cannot be undone."
-        endContent={
-          <form action={deleteAccountAction}>
-            <Button label="Delete everything" variant="destructive" type="submit" />
+    <SettingsFrame tab="account">
+      <AccountRow
+        action={
+          <form action={logoutAction}>
+            <TextButton align="end">Log out</TextButton>
           </form>
         }
-      />
-    </VStack>
+      >
+        <VStack className="min-w-0 flex-1">
+          <Text type="supporting" weight="medium" color="secondary" display="block">
+            Email
+          </Text>
+          <Text display="block" className="wrap-anywhere">
+            {user.email}
+          </Text>
+        </VStack>
+      </AccountRow>
+      <AccountRow action={<DeleteAccount />}>
+        <Text weight="medium" className="flex-1">
+          sinc account
+        </Text>
+      </AccountRow>
+    </SettingsFrame>
+  );
+}
+
+function AccountRow({ children, action }: { children: ReactNode; action: ReactNode }) {
+  return (
+    <HStack gap={4} vAlign="center" className="w-full shrink-0 border-b border-border py-4">
+      {children}
+      {action}
+    </HStack>
   );
 }
