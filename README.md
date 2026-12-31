@@ -3,8 +3,9 @@
 Spotify ⇄ Apple Music playlist synchronization with an internal **canonical playlist** as the
 source of truth. Built for [STA-2151](https://linear.app/bscale-labs/issue/STA-2151).
 
-A user signs up, connects both providers, and picks which playlists to sync (opt-in — indexing is
-not mirroring). Every sync group maps to a `CanonicalPlaylist` in our DB that owns logical track
+A user creates an account, connects both providers on Connect accounts (`/connect`), and picks which
+playlists to sync on Add playlist (`/onboarding`; opt-in — indexing is not mirroring). Every sync group
+maps to a `CanonicalPlaylist` in our DB that owns logical track
 membership and insertion order; external Spotify/Apple playlists are mirrors linked through
 `PlaylistLink` records. Sync is **additive-only two-way**: a track added on either service appears
 on the other within the next 10-minute run. Deletes and reorders never propagate in v1.
@@ -28,7 +29,8 @@ pnpm dev
 ```
 
 Migrations apply automatically on first DB access (advisory-locked, safe for concurrent boots).
-Without provider credentials the app still runs — connect buttons show a "not configured" state.
+Without provider credentials the app still runs — Connect returns to the page it was
+selected on, which says that the service isn't available at the moment.
 
 Running tests: point `TEST_DATABASE_URL` at a scratch Postgres (tests create + migrate isolated
 databases per case):
@@ -54,7 +56,8 @@ and the **current** Web API playlist item routes (`GET /playlists/{id}/items`,
 
 1. Create a MusicKit key at <https://developer.apple.com> (Apple Developer Program required).
 2. Set `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` (the `.p8` PEM contents).
-3. Users connect via MusicKit on the Web (`/settings/connections`): the client fetches a developer
+3. Users connect via MusicKit on the Web, from Connect accounts (`/connect`) or Settings, Connections
+   (`/settings/connections`): the client fetches a developer
    token from `/api/apple/developer-token`, runs `authorize()`, and POSTs the resulting **Music User
    Token** to `/api/apple/connect`, which validates it against `/v1/me/storefront` and stores it
    encrypted with the user's storefront. The MUT is long-lived, so background sync runs without the
@@ -73,7 +76,8 @@ runs, stale takeover after 15 min):
    provider ID and by identity key, so provider-side ID differences don't duplicate tracks).
 4. Resolve missing tracks using existing `TrackMapping` → ISRC → provider catalog ISRC lookup
    (Apple `filter[isrc]`) → normalized metadata + duration + explicitness scoring. Low-confidence
-   matches become visible `UnmatchedTrack` rows with retry, never silent wrong adds.
+   matches become visible `UnmatchedTrack` rows with retry, in the playlist's Not found tab, never silent
+   wrong adds.
 5. Append in batches, never repeating a failed add in the same run (the provider may have applied it);
    record a `SyncRun` with counts and error summary. A provider failure marks
    the run `partial` and never aborts other playlists or users.
@@ -100,8 +104,8 @@ both the website and the scheduled job wait for it.
 ## Spotify AI-policy compliance
 
 No Spotify content (playlist names, track metadata, artwork, API responses) is ever sent to an LLM,
-embedding model, or training pipeline. The "assistant-style" onboarding panel is deterministic UI
-rendered from our own inventory tables; typed/selection actions resolve in application code only.
+embedding model, or training pipeline. Add playlist is deterministic UI rendered from our own
+inventory tables; selections resolve in application code only.
 
 ## Security
 
@@ -111,8 +115,9 @@ rendered from our own inventory tables; typed/selection actions resolve in appli
 - Log-ins are limited per visitor address (10 tries per account and 50 in total every 15 minutes), kept in
   memory because the website runs as one process.
 - OAuth `state` cookie validation, tied to the signed-in user; cron Bearer auth; httpOnly SameSite=Lax sessions.
-- Disconnect removes credentials and pauses affected syncs; account deletion cascades away
-  everything (tokens, inventory, canonical data, history).
+- Disconnect (Settings, Connections) removes credentials and pauses affected syncs; Delete account
+  (Settings, Account at `/settings/account`) cascades away everything (tokens, inventory, canonical data,
+  history).
 
 ## Scripts
 

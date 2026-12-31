@@ -34,6 +34,9 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - `Placeholder` in the content's shape on loading screens, with one `LoadingLabel`.
 - `PinnedBar`: a button above the phone tab bar. `Fade`: content ending behind any other pinned bar.
 - `RefreshWhileSyncing`: render it while a playlist on the page has the status `syncing`.
+- `Unavailable`: a page that isn't there. `UnavailableMessage` is the same inside `AppFrame`.
+- Connecting a service returns to the page in `/api/auth/spotify/start?from=` or `AppleSignInForm`'s `next`,
+  with `?error=` when it failed. `lib/sign-in-errors.ts` turns that into a message.
 - `lib/playlists/`: `data.ts` loads playlists and the feed, `status.ts` gives the status, `failure.ts` turns
   `error_summary` into sentences. Never show `error_summary` itself.
 - `lib/time.ts` with `getTimeZone()`: every time and date, in the visitor's time zone.
