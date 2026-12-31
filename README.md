@@ -132,6 +132,10 @@ pnpm db:generate # regenerate migrations after schema changes
     connections close after 20 seconds, because either one would keep it awake.
   - `sinc-cron`: start command `pnpm worker`, cron schedule `*/10 * * * *`, restart policy Never.
   - To restart after a stop: Postgres first, then the web app, then `sinc-cron`.
+  - Postgres has no scheduled backups: Railway only offers them on the Pro plan. Take a `pg_dump` before a
+    migration.
+- `GET /api/health` answers 200 while syncing works, and 503 when no playlist has finished a sync in the last
+  hour or a synced playlist needs its Spotify or Apple Music sign-in renewed.
 - Set `CRON_SECRET` in production; the cron endpoint refuses to run without it.
 - Verify Apple Media User Token retention against current MusicKit behavior before launch — if
   Apple changes MUT reusability, surface it as a blocker rather than shipping silent failures.

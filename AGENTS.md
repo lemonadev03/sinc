@@ -2,6 +2,32 @@
 
 Project-specific guidance for AI coding agents.
 
+## How sinc runs
+
+README.md has the sync rules, the three Railway services and how to restart them. Before changing anything:
+
+- The repo is public: no secrets, personal data or playlist contents in commits, PRs or issues.
+- Sync only adds songs. Never make it delete or reorder songs.
+- `ENCRYPTION_KEY` must not change: saved Spotify and Apple Music sign-ins can't be read without it.
+- `main` deploys to the website and `sinc-cron` automatically. Run `pnpm typecheck`, `pnpm test` and
+  `pnpm build` first, one after the other (a build rewrites the types that typecheck reads).
+- Before merging a migration, take a fresh `pg_dump` and run the migration on a restored copy.
+- The website sleeps when idle. A timer, open database connection or telemetry call that keeps it awake costs
+  money. `railway ssh` into it only works after opening a page.
+- Copies of the database and one-off scripts go in the gitignored `.drive/`.
+
+## Open items
+
+- Anyone can sign up. Limiting it to invited people is a product decision.
+- Scheduled database backups need Railway's Pro plan.
+- Spotify sign-ins expire and need reconnecting in Settings; `GET /api/health` reports it once it happens.
+- A playlist owned by someone else can't receive songs until its owner makes it collaborative. Then reconnect
+  Spotify and refresh the playlists.
+- Every scheduled run reads each playlist in full. Skipping unchanged ones would save a few requests, but a
+  wrong "unchanged" would miss songs, so it waits until rate limits become a problem.
+- `sync_runs` is never trimmed. It was 24 MB at the end of 2026.
+- postgres 4 and Astryx 0.7 are major upgrades, not started.
+
 <!-- ASTRYX:START -->
 Astryx v0.5.2 · 163 components
 CLI: run every command as `npx astryx <cmd>` (shown below as `astryx ...`).
