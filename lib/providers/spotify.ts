@@ -8,7 +8,7 @@ import {
   type ProviderTrack,
   type TrackResolution,
 } from "./types";
-import { metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
+import { isrcResultPlausible, metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
 
 const API = "https://api.spotify.com/v1";
 const ACCOUNTS = "https://accounts.spotify.com/api/token";
@@ -212,7 +212,13 @@ export class SpotifyAdapter implements MusicProviderAdapter {
       );
     };
     if (isrc) {
-      const exact = (await search(`isrc:${isrc}`)).find((t) => normalizeIsrc(t.external_ids?.isrc) === isrc);
+      const exact = (await search(`isrc:${isrc}`)).find((t) =>
+        normalizeIsrc(t.external_ids?.isrc) === isrc
+        && isrcResultPlausible(canonical, {
+          title: t.name ?? "",
+          artist: t.artists?.[0]?.name ?? "",
+          durationMs: t.duration_ms,
+        }));
       if (exact?.id) {
         return { status: "matched", providerTrackId: exact.id, providerUri: exact.uri, matchMethod: "isrc", confidence: 95 };
       }

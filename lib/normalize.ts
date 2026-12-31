@@ -66,6 +66,15 @@ export function metadataMatches(song: SongIdentity, candidate: SongIdentity): bo
 }
 
 /**
+ * Catalogs sometimes file another artist's song under a recording's ISRC. A result
+ * whose title and length both differ is that, not another release of the song.
+ */
+export function isrcResultPlausible(song: SongIdentity, candidate: SongIdentity): boolean {
+  return durationsClose(song.durationMs, candidate.durationMs)
+    || normalizeTitle(song.title) === normalizeTitle(candidate.title);
+}
+
+/**
  * Looks songs up by "is this the same song?", not by provider ID. Providers
  * sometimes omit the ISRC, or carry another one for the same recording, so an
  * equal title, artist and length also counts as the same song.

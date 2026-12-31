@@ -267,6 +267,23 @@ it("selects a playable Apple ISRC result with matching rating and nearest durati
   expect(await apple.resolveTrack({ ...song, isrc: "ZZAAA1234567", explicitHint: true })).toMatchObject({ providerTrackId: "4" });
 });
 
+it("skips another artist's song filed under the same ISRC and finds the real one by name", async () => {
+  const isrc = "ZZAAA1234567";
+  const wanted = { ...song, isrc, title: "Morning", artist: "North", durationMs: 200000 };
+  const am = (id: string, name: string, artistName: string, durationInMillis: number) =>
+    ({ id, type: "songs", attributes: { isrc, name, artistName, durationInMillis } });
+  const sp = (id: string, name: string, artist: string, duration_ms: number) =>
+    ({ id, type: "track", name, artists: [{ name: artist }], duration_ms, external_ids: { isrc } });
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ data: [am("1", "Morning Freestyle", "Someone", 77000)] }))
+    .mockResolvedValueOnce(jsonResponse({ results: { songs: { data: [am("2", "Morning", "North & South", 200000)] } } }))
+    .mockResolvedValueOnce(jsonResponse({ tracks: { items: [sp("a", "Morning Freestyle", "Someone", 77000)] } }))
+    .mockResolvedValueOnce(jsonResponse({ tracks: { items: [sp("b", "Morning", "North", 200000)] } }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "2", matchMethod: "metadata" });
+  expect(await spotify.resolveTrack(wanted)).toMatchObject({ providerTrackId: "b", matchMethod: "metadata" });
+});
+
 it("excludes URLs, queries and bodies from provider errors", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "secret song" }, 400)));
   await expect(spotify.searchTracks("secret song")).rejects.toThrow(/^\[spotify\] GET 400 request_failed$/);

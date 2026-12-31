@@ -25,6 +25,8 @@ README.md has the sync rules, the three Railway services and how to restart them
   Spotify and refresh the playlists.
 - Every scheduled run reads each playlist in full. Skipping unchanged ones would save a few requests, but a
   wrong "unchanged" would miss songs, so it waits until rate limits become a problem.
+- One Apple Music playlist still holds repeats added by the duplicate bug fixed in PR 2. sinc never deletes, so
+  its owner has to agree to a cleanup.
 - `sync_runs` is never trimmed. It was 24 MB at the end of 2026.
 - postgres 4 and Astryx 0.7 are major upgrades, not started.
 
