@@ -42,6 +42,8 @@ export interface MusicProviderAdapter {
   readonly provider: Provider;
   listPlaylists(): Promise<ProviderPlaylist[]>;
   getPlaylistItems(playlistId: string): Promise<ProviderTrack[]>;
+  /** A value that changes whenever the playlist does. Only for services that have one. */
+  getPlaylistRevision?(playlistId: string): Promise<string | null>;
   createPlaylist(input: CreatePlaylistInput): Promise<ProviderPlaylist>;
   addTracks(playlistId: string, trackIds: string[]): Promise<void>;
   resolveTrack(canonical: {

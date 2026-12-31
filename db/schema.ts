@@ -116,6 +116,10 @@ export const playlistLinks = pgTable(
       .notNull()
       .references(() => providerPlaylists.id, { onDelete: "cascade" }),
     createdAt: ts("created_at").notNull().defaultNow(),
+    // The service's version of the playlist when sync last read it in full, and when that was.
+    // On the link, so a playlist linked again starts with a full read.
+    readRevision: text("read_revision"),
+    readAt: ts("read_at"),
   },
   (t) => [
     uniqueIndex("playlist_links_provider_idx").on(t.providerPlaylistId),

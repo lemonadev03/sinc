@@ -50,8 +50,8 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - Spotify sign-ins expire and need reconnecting in Settings; `GET /api/health` reports it once it happens.
 - A playlist owned by someone else can't receive songs until its owner makes it collaborative. Then reconnect
   Spotify and refresh the playlists.
-- Every scheduled run reads each playlist in full. Skipping unchanged ones would save a few requests, but a
-  wrong "unchanged" would miss songs, so it waits until rate limits become a problem.
+- Spotify's request allowance isn't published. If it pauses sinc again although unchanged playlists are skipped, the
+  next step is a longer schedule (30 minutes instead of 10).
 - One Apple Music playlist still holds repeats added by the duplicate bug fixed in PR 2. sinc never deletes, so
   its owner has to agree to a cleanup.
 - `sync_runs` is never trimmed. It was 24 MB at the end of 2026.
