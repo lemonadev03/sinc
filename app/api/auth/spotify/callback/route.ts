@@ -11,25 +11,30 @@ import { refreshProviderPlaylists } from "@/lib/sync/groups";
 import { getSpotifyAdapter } from "@/lib/providers";
 import { getSessionUser } from "@/lib/auth";
 import { log } from "@/lib/log";
-import { SPOTIFY_STATE_COOKIE } from "@/lib/constants";
+import { CONNECT_FROM_COOKIE, SPOTIFY_STATE_COOKIE } from "@/lib/constants";
+import { returnPath, withError } from "@/lib/return-path";
+import type { SignInError } from "@/lib/sign-in-errors";
 
 export async function GET(req: NextRequest) {
   const url = new URL(req.url);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state") ?? "";
-  const base = getAppUrl();
 
   const jar = await cookies();
   const cookieState = jar.get(SPOTIFY_STATE_COOKIE)?.value;
+  const from = returnPath(jar.get(CONNECT_FROM_COOKIE)?.value) ?? "/settings/connections";
   jar.delete(SPOTIFY_STATE_COOKIE);
+  jar.delete(CONNECT_FROM_COOKIE);
+  const failed = (error: SignInError) => NextResponse.redirect(new URL(withError(from, error), getAppUrl()));
 
-  if (!code || !cookieState || cookieState !== state) {
-    return NextResponse.redirect(`${base}/settings/connections?error=oauth_state`);
+  if (!cookieState || cookieState !== state) {
+    return failed("oauth_state");
   }
   const userId = state.split(".")[1];
-  if (!userId || (await getSessionUser())?.id !== userId) return NextResponse.redirect(`${base}/settings/connections?error=oauth_state`);
+  if (!userId || (await getSessionUser())?.id !== userId) return failed("oauth_state");
+  if (!code) return failed(url.searchParams.get("error") === "access_denied" ? "spotify_cancelled" : "spotify_failed");
   if (!spotifyConfigured()) {
-    return NextResponse.redirect(`${base}/settings/connections?error=not_configured`);
+    return failed("spotify_unavailable");
   }
 
   try {
@@ -79,10 +84,10 @@ export async function GET(req: NextRequest) {
       log.warn("initial spotify playlist index failed", { err: "request_failed" });
     }
 
-    return NextResponse.redirect(`${base}/onboarding?connected=spotify`);
+    return NextResponse.redirect(new URL(from, getAppUrl()));
   } catch {
     log.error("spotify oauth callback failed", { err: "request_failed" });
-    return NextResponse.redirect(`${base}/settings/connections?error=spotify_failed`);
+    return failed("spotify_failed");
   }
 }
 

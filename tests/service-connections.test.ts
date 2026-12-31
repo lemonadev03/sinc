@@ -102,7 +102,7 @@ it("resets authorization time on an existing Spotify callback", async () => {
     .mockResolvedValueOnce(Response.json({ id: "me" }))
     .mockResolvedValueOnce(Response.json({ items: [] }));
   const response = await GET(new NextRequest(`http://localhost/callback?state=${session.state}&code=test`));
-  expect(response.headers.get("location")).toContain("connected=spotify");
+  expect(new URL(response.headers.get("location")!).pathname).toBe("/settings/connections");
   expect((await read()).connectedAt.getTime()).toBeGreaterThan(0);
 });
 
