@@ -2,30 +2,43 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists } from "@/db/schema";
 import { deleteUser, requireUser, signIn, signUp, destroySession } from "@/lib/auth";
 import { getAdaptersForUser } from "@/lib/providers";
-import { createSyncGroup, createSyncGroupWithMirror, disconnectProvider, refreshProviderPlaylists } from "@/lib/sync/groups";
-import { syncCanonicalPlaylist } from "@/lib/sync/engine";
+import {
+  createSyncGroup,
+  createSyncGroupWithMirror,
+  disconnectProvider,
+  refreshProviderPlaylists,
+  startSync,
+  type CreateGroupOptions,
+} from "@/lib/sync/groups";
+import { returnPath } from "@/lib/return-path";
 
 export type ActionState = { error?: string; ok?: boolean; message?: string };
+export type AuthState = { error?: string; fieldErrors?: { email?: string; password?: string } };
 
-export async function signupAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+/** The response goes out once the sync has started. The server keeps running until it's done. */
+const inBackground: CreateGroupOptions = { inBackground: (finished) => after(() => finished) };
+
+export async function signupAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = String(formData.get("email") ?? "");
   const password = String(formData.get("password") ?? "");
   const result = await signUp(email, password);
-  if (!result.ok) return { error: result.error };
-  redirect("/onboarding");
+  if (!result.ok) return { fieldErrors: result.errors };
+  const next = returnPath(formData.get("next"));
+  redirect(next ? `/connect?next=${encodeURIComponent(next)}` : "/connect");
 }
 
-export async function loginAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
+export async function loginAction(_prev: AuthState, formData: FormData): Promise<AuthState> {
   const email = String(formData.get("email") ?? "");
   const password = String(formData.get("password") ?? "");
   const result = await signIn(email, password);
   if (!result.ok) return { error: result.error };
-  redirect("/dashboard");
+  redirect(returnPath(formData.get("next")) ?? "/dashboard");
 }
 
 export async function logoutAction(): Promise<void> {
@@ -53,9 +66,9 @@ export async function createGroupAction(_prev: ActionState, formData: FormData):
 
   let result;
   if (mode === "mirror") {
-    result = await createSyncGroupWithMirror(user.id, rowIds[0]);
+    result = await createSyncGroupWithMirror(user.id, rowIds[0], inBackground);
   } else {
-    result = await createSyncGroup(user.id, { providerPlaylistRowIds: rowIds });
+    result = await createSyncGroup(user.id, { providerPlaylistRowIds: rowIds }, undefined, inBackground);
   }
   if (!result.ok) return { error: result.error };
   revalidatePath("/dashboard");
@@ -76,7 +89,8 @@ export async function syncNowAction(formData: FormData): Promise<void> {
   )[0];
   if (!owned) return;
   const adapters = await getAdaptersForUser(user.id);
-  await syncCanonicalPlaylist(user.id, id, "manual", adapters);
+  const { finished } = await startSync(user.id, id, "manual", adapters);
+  after(() => finished);
   revalidatePath(`/playlists/${id}`);
   revalidatePath("/dashboard");
 }
@@ -182,7 +196,7 @@ export async function createMirrorAction(formData: FormData): Promise<void> {
   const canonicalPlaylistId = String(formData.get("canonicalPlaylistId") ?? "");
   const provider = String(formData.get("provider") ?? "");
   if (provider !== "spotify" && provider !== "apple") return;
-  await createMirrorForCanonical(user.id, canonicalPlaylistId, provider);
+  await createMirrorForCanonical(user.id, canonicalPlaylistId, provider, inBackground);
   revalidatePath(`/playlists/${canonicalPlaylistId}`);
   revalidatePath("/dashboard");
 }

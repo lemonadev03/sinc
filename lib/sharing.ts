@@ -89,12 +89,10 @@ export async function getShareBySlug(slug: string) {
         revokedAt: playlistShares.revokedAt,
         canonicalId: canonicalPlaylists.id,
         name: canonicalPlaylists.name,
-        ownerId: users.id,
-        ownerEmail: users.email,
+        ownerId: playlistShares.createdByUserId,
       })
       .from(playlistShares)
       .innerJoin(canonicalPlaylists, eq(canonicalPlaylists.id, playlistShares.canonicalPlaylistId))
-      .innerJoin(users, eq(users.id, playlistShares.createdByUserId))
       .where(eq(playlistShares.slug, slug))
       .limit(1)
   )[0];

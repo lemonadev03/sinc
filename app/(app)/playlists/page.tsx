@@ -12,7 +12,7 @@ import { List } from "@astryxdesign/core/List";
 import { ListItem } from "@astryxdesign/core/List";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { refreshPlaylistsAction } from "../actions";
+import { refreshPlaylistsAction } from "@/app/actions";
 import { SubmitButton } from "@/components/SubmitButton";
 
 export default async function PlaylistsPage() {

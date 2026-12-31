@@ -1,36 +1,21 @@
-"use client";
+import { redirect } from "next/navigation";
+import { loginAction } from "@/app/actions";
+import { AuthForm } from "@/components/sinc/AuthForm";
+import { getSessionUser } from "@/lib/auth";
+import { returnPath } from "@/lib/return-path";
 
-import { useActionState, useState } from "react";
-import { loginAction, type ActionState } from "../actions";
-import { Banner } from "@astryxdesign/core/Banner";
-import { Button } from "@astryxdesign/core/Button";
-import { Card } from "@astryxdesign/core/Card";
-import { Heading } from "@astryxdesign/core/Heading";
-import { Text } from "@astryxdesign/core/Text";
-import { TextInput } from "@astryxdesign/core/TextInput";
-import { VStack } from "@astryxdesign/core/VStack";
-import { AstryxLink } from "@/components/AstryxLink";
-
-export default function LoginPage() {
-  const [state, formAction, pending] = useActionState<ActionState, FormData>(loginAction, {});
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+/** `?next=` is where to go afterwards, such as a shared playlist. */
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
+  const next = returnPath((await searchParams).next);
+  if (await getSessionUser()) redirect(next ?? "/dashboard");
   return (
-    <VStack gap={5} className="mx-auto w-full max-w-sm">
-        <Heading level={1}>Log in</Heading>
-        <Card>
-          <form action={formAction}>
-            <VStack gap={4}>
-              <TextInput label="Email" type="email" value={email} onChange={setEmail} htmlName="email" isRequired />
-              <TextInput label="Password" type="password" value={password} onChange={setPassword} htmlName="password" isRequired />
-              {state.error && <Banner status="error" title="Could not log in" description={state.error} />}
-              <Button label={pending ? "Signing in" : "Log in"} variant="primary" type="submit" isLoading={pending} width="100%" />
-              <Text color="secondary">
-                No account yet? <AstryxLink href="/signup">Sign up</AstryxLink>
-              </Text>
-            </VStack>
-          </form>
-        </Card>
-      </VStack>
+    <AuthForm
+      title="Log in"
+      action={loginAction}
+      submit="Log in"
+      busy="Logging in"
+      other={{ href: "/signup", label: "Create account" }}
+      next={next}
+    />
   );
 }
