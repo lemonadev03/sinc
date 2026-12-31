@@ -6,7 +6,7 @@ import { canonicalPlaylists, musicConnections, playlistLinks, providerPlaylists 
 import { log } from "../log";
 import type { MusicProviderAdapter, Provider } from "../providers/types";
 import { getAdaptersForUser } from "../providers";
-import { syncCanonicalPlaylist, wasNotProcessed } from "./engine";
+import { summarizeError, syncCanonicalPlaylist, wasNotProcessed, type SyncOutcome, type SyncTrigger } from "./engine";
 import { MIRROR_DESCRIPTION } from "../sharing";
 
 /** Fetch all playlists from a provider and upsert them into the inventory. */
@@ -213,7 +213,59 @@ async function prepareGroup(
   });
 }
 
-async function createGroup(db: AppDb, userId: string, request: GroupRequest): Promise<CreateGroupResult> {
+const CLAIM_CHECK_MS = 25;
+
+/**
+ * Start a sync and return once it holds the playlist, so a page rendered next already
+ * shows it as syncing. `finished` settles when the sync is done and never rejects:
+ * hand it to `after` from next/server so the server keeps running until then.
+ */
+export async function startSync(
+  userId: string,
+  canonicalPlaylistId: string,
+  trigger: SyncTrigger,
+  adapters: Partial<Record<Provider, MusicProviderAdapter>>,
+  dbOverride?: AppDb
+): Promise<{ finished: Promise<SyncOutcome | null> }> {
+  const db = dbOverride ?? (await getDb());
+  const lastStart = async () =>
+    (
+      await db
+        .select({ at: canonicalPlaylists.lastSyncStartedAt })
+        .from(canonicalPlaylists)
+        .where(eq(canonicalPlaylists.id, canonicalPlaylistId))
+    )[0]?.at?.getTime();
+  const before = await lastStart();
+  let done = false;
+  const finished = syncCanonicalPlaylist(userId, canonicalPlaylistId, trigger, adapters, db)
+    .catch((err) => {
+      log.error("background sync failed", { canonicalPlaylistId, err: summarizeError(err) });
+      return null;
+    })
+    .finally(() => {
+      done = true;
+    });
+  // A sync that can't claim the playlist, because another one is running, finishes at once.
+  while (!done && (await lastStart()) === before) {
+    await Promise.race([finished, new Promise((resolve) => setTimeout(resolve, CLAIM_CHECK_MS))]);
+  }
+  return { finished };
+}
+
+export type CreateGroupOptions = {
+  /**
+   * Return as soon as the playlist exists and its first sync has started, and pass the
+   * running sync here. Without this, creating a group waits for the first sync.
+   */
+  inBackground?: (finished: Promise<unknown>) => void;
+};
+
+async function createGroup(
+  db: AppDb,
+  userId: string,
+  request: GroupRequest,
+  options: CreateGroupOptions = {}
+): Promise<CreateGroupResult> {
   const adapters = "canonicalId" in request || request.mirror ? await getAdaptersForUser(userId) : undefined;
   let result: CreateGroupResult | Reservation;
   try {
@@ -247,13 +299,13 @@ async function createGroup(db: AppDb, userId: string, request: GroupRequest): Pr
   }
   if (!result.ok) return result;
   const trigger = "canonicalId" in request ? "manual" : "onboarding";
-  const outcome = await syncCanonicalPlaylist(
-    userId,
-    result.canonicalPlaylistId,
-    trigger,
-    adapters ?? (await getAdaptersForUser(userId)),
-    db
-  );
+  const syncAdapters = adapters ?? (await getAdaptersForUser(userId));
+  if (options.inBackground) {
+    const { finished } = await startSync(userId, result.canonicalPlaylistId, trigger, syncAdapters, db);
+    options.inBackground(finished);
+    return result;
+  }
+  const outcome = await syncCanonicalPlaylist(userId, result.canonicalPlaylistId, trigger, syncAdapters, db);
   log.info("sync group created", { canonicalId: result.canonicalPlaylistId, status: outcome.status });
   return result;
 }
@@ -261,26 +313,29 @@ async function createGroup(db: AppDb, userId: string, request: GroupRequest): Pr
 export async function createSyncGroup(
   userId: string,
   input: { providerPlaylistRowIds: string[]; name?: string },
-  dbOverride?: AppDb
+  dbOverride?: AppDb,
+  options?: CreateGroupOptions
 ): Promise<CreateGroupResult> {
   const ids = [...new Set(input.providerPlaylistRowIds)];
   if (!ids.length || ids.length > 2) return { ok: false, error: "Select one or two playlists." };
-  return createGroup(dbOverride ?? (await getDb()), userId, { ids, name: input.name });
+  return createGroup(dbOverride ?? (await getDb()), userId, { ids, name: input.name }, options);
 }
 
 export async function createSyncGroupWithMirror(
   userId: string,
-  providerPlaylistRowId: string
+  providerPlaylistRowId: string,
+  options?: CreateGroupOptions
 ): Promise<CreateGroupResult> {
-  return createGroup(await getDb(), userId, { ids: [providerPlaylistRowId], mirror: true });
+  return createGroup(await getDb(), userId, { ids: [providerPlaylistRowId], mirror: true }, options);
 }
 
 export async function createMirrorForCanonical(
   userId: string,
   canonicalPlaylistId: string,
-  provider: Provider
+  provider: Provider,
+  options?: CreateGroupOptions
 ): Promise<CreateGroupResult> {
-  return createGroup(await getDb(), userId, { canonicalId: canonicalPlaylistId, provider });
+  return createGroup(await getDb(), userId, { canonicalId: canonicalPlaylistId, provider }, options);
 }
 
 /**
