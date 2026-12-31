@@ -10,7 +10,11 @@ function explain(errors: unknown[]): { reason: string; next: string } {
   const reason = failureReason({ errorSummary: known.join("; ") });
   return {
     reason,
-    next: reason.endsWith("needs you to reconnect") ? "Reconnect in Settings, then try again." : "Try again in a few minutes.",
+    next: reason.endsWith("sign-in didn't work")
+      ? "Reconnect in Settings, then try again."
+      : reason.includes("limiting requests")
+        ? "Try again later."
+        : "Try again in a few minutes.",
   };
 }
 
@@ -21,7 +25,7 @@ export function requestFailure(errors: unknown[]): string {
 }
 
 const byHand = (service: string, name: string) =>
-  `Check ${service} for ${name}, create it there if it's missing, then select Refresh list and add both playlists.`;
+  `Check ${service} for ${name}, and create it there if it's missing. Then select Refresh list, select both playlists and select Add playlist.`;
 
 /** The copy may exist without sinc knowing. Trying again could make a second one, so the person finishes by hand. */
 export function unconfirmedCopy(provider: Provider, name: string): string {

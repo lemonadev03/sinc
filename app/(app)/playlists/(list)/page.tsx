@@ -9,6 +9,7 @@ import { RefreshWhileSyncing } from "@/components/sinc/RefreshWhileSyncing";
 import { getSessionUser } from "@/lib/auth";
 import { getAvailablePlaylists } from "@/lib/playlists/available";
 import { getConnections, getPlaylists } from "@/lib/playlists/data";
+import { SERVICES } from "@/lib/services";
 
 export default async function PlaylistsPage() {
   const user = await getSessionUser();
@@ -21,7 +22,7 @@ export default async function PlaylistsPage() {
       <RefreshWhileSyncing active={synced.some((playlist) => playlist.status === "syncing")} />
       {connections.length > 0 ? <PlaylistsHeader /> : <PageHeader title="Playlists" />}
       {synced.length + available.length === 0 ? (
-        <NoPlaylists connected={connections.length} />
+        <NoPlaylists connected={SERVICES.filter((service) => connections.some((c) => c.provider === service))} />
       ) : (
         <VStack className="w-full shrink-0 lg:pb-12">
           {synced.length > 0 && <SyncedGrid playlists={synced} />}

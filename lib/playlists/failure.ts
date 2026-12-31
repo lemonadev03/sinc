@@ -13,7 +13,7 @@ const READ_ONLY = /^(spotify|apple) playlist is not editable$/;
 const NEXT_TRY_MS = 10 * 60 * 1000;
 
 const noResponse = (service: string) => `${service} didn't respond`;
-const signIn = (service: string) => `${service} needs you to reconnect`;
+const signIn = (service: string) => `The ${service} sign-in didn't work`;
 const tooMany = (service: string) => `${service} is limiting requests from sinc`;
 const incomplete = (service: string) => `${service} didn't return every song in the playlist`;
 const missing = (service: string) => `The playlist wasn't found on ${service}`;
@@ -74,9 +74,21 @@ export function failureReason(run: Pick<FinishedRun, "errorSummary">): string {
 
 /** "Spotify didn't respond, so no songs were added. sinc will try again in 10 minutes." */
 export function failureMessage(run: FinishedRun, now: Date, timeZone: string, retryAt: Date | null = null): string {
+  const [first] = problems(run.errorSummary);
+  // A sync that was cut short never saved how many songs it added.
+  const isCounted = first?.reason !== interrupted && first?.reason !== takenOver;
   const added = run.spotifyAddedCount + run.appleAddedCount;
-  const next = retryAt && retryAt.getTime() - now.getTime() > NEXT_TRY_MS ? formatUpcoming(retryAt, now, timeZone) : "in 10 minutes";
-  return `${failureReason(run)}${added === 0 ? ", so no songs were added" : ""}. sinc will try again ${next}.`;
+  const next =
+    first?.reason === missing && first.provider
+      ? `Check that it's still in your ${serviceName(first.provider)} library.`
+      : nextTry(now, timeZone, retryAt);
+  return `${failureReason(run)}${isCounted && added === 0 ? ", so no songs were added" : ""}. ${next}`;
+}
+
+/** "sinc will try again in 10 minutes." */
+export function nextTry(now: Date, timeZone: string, retryAt: Date | null = null): string {
+  const isLater = retryAt !== null && retryAt.getTime() - now.getTime() > NEXT_TRY_MS;
+  return `sinc will try again ${isLater ? formatUpcoming(retryAt, now, timeZone) : "in 10 minutes"}.`;
 }
 
 /** The Activity tab's Result: "2 songs added to Apple Music", "No changes", "Failed: Spotify didn't respond". */

@@ -52,7 +52,7 @@ export function connectFailure(
   const message = (provider: Provider, body: string) => ({
     provider,
     title: `Couldn't connect ${serviceName(provider)}`,
-    body: reconnecting.includes(provider) ? body.replace("Select Connect", "Select Reconnect") : body,
+    body: reconnecting.includes(provider) ? body.replace("elect Connect", "elect Reconnect") : body,
   });
   switch (error) {
     case "oauth_state":
@@ -66,7 +66,7 @@ export function connectFailure(
     case "apple_rejected":
       return message("apple", "Apple Music didn't accept the sign-in. Select Connect to sign in again.");
     case "apple_no_response":
-      return message("apple", "Apple Music didn't respond. Select Connect to try again in a few minutes.");
+      return message("apple", "Apple Music didn't respond. Wait a few minutes, then select Connect to try again.");
     case "spotify_unavailable":
       return message("spotify", "Spotify can't be connected right now. Try again later.");
     case "apple_unavailable":

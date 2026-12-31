@@ -67,6 +67,7 @@ describe("the message on a playlist's page", () => {
       blocked: ["apple"],
     });
     expect(message(none, connected("spotify"))?.link).toEqual({ label: "Connect", main: false });
+    expect(message(none, connected("spotify"))?.body).toBe("Create a copy on Spotify, or connect Apple Music to copy it there too.");
   });
 
   it("names the service that doesn't allow changes", () => {
@@ -75,7 +76,7 @@ describe("the message on a playlist's page", () => {
       title: "Apple Music doesn't allow changes to this playlist",
       body: "New songs on Apple Music are still added to Spotify, but songs you add on Spotify can't be added to Apple Music.",
     });
-    expect(message({ links: [link("spotify", false), link("apple", false)] })?.body).toBe("New songs can't be added on either service.");
+    expect(message({ links: [link("spotify", false), link("apple", false)] })?.body).toBe("sinc can't add new songs to this playlist on either service.");
   });
 
   it("names every expired sign-in", () => {

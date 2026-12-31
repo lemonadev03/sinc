@@ -1,9 +1,11 @@
+import type { Provider } from "@/lib/providers/types";
+import { serviceName } from "@/lib/services";
 import { Button } from "../Button";
 import { EmptyState } from "../EmptyState";
 
 /** Nothing to list: no service is connected, or the connected ones have no playlists. */
-export function NoPlaylists({ connected }: { connected: number }) {
-  if (connected === 0) {
+export function NoPlaylists({ connected }: { connected: Provider[] }) {
+  if (connected.length === 0) {
     return (
       <EmptyState
         connected="none"
@@ -15,9 +17,9 @@ export function NoPlaylists({ connected }: { connected: number }) {
   }
   return (
     <EmptyState
-      connected={connected === 1 ? "one" : "both"}
+      connected={connected.length === 1 ? "one" : "both"}
       title="No playlists"
-      body="Create a playlist on Spotify or Apple Music, then select Refresh list."
+      body={`Create a playlist on ${connected.map(serviceName).join(" or ")}, then select Refresh list.`}
     />
   );
 }

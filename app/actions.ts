@@ -21,12 +21,11 @@ import { log } from "@/lib/log";
 import { copyFailure, requestFailure } from "@/lib/playlists/service-failure";
 import { returnPath } from "@/lib/return-path";
 import { getConnections, getPlaylists } from "@/lib/playlists/data";
-import { failureReason } from "@/lib/playlists/failure";
 import type { Provider } from "@/lib/providers/types";
 import { SERVICES, serviceName } from "@/lib/services";
 import { summarizeError, wasNotProcessed } from "@/lib/sync/engine";
 
-export type ActionState = { error?: string; ok?: boolean; message?: string };
+export type ActionState = { error?: string; title?: string; ok?: boolean; message?: string };
 export type AuthState = { error?: string; fieldErrors?: { email?: string; password?: string } };
 
 /** The response goes out once the sync has started. The server keeps running until it's done. */
@@ -227,20 +226,17 @@ export async function createCopiesAction(_prev: ActionState, formData: FormData)
   if (!playlist) return {};
 
   let created = false;
-  let error: string | undefined;
+  let failure: ActionState | undefined;
   for (const service of SERVICES) {
     const usable = connections.some((c) => c.provider === service && !c.needsReconnect);
     if (!usable || playlist.links.some((link) => link.provider === service)) continue;
     try {
       const result = await createMirrorForCanonical(user.id, id, service, { withoutSync: true });
       if (result.ok) created = true;
-      else if (result.unconfirmed) error ??= checkForCopy(service);
+      else if (result.unconfirmed) failure ??= unconfirmed(service);
     } catch (err) {
       log.error("copy failed", { canonicalPlaylistId: id, service, err: summarizeError(err) });
-      const reason = failureReason({ errorSummary: summarizeError(err) });
-      error ??= wasNotProcessed(err)
-        ? `${reason}, so the copy wasn't created. Try again in a few minutes.`
-        : `${reason}. ${checkForCopy(service)}`;
+      failure ??= wasNotProcessed(err) ? { error: copyFailure(err, service, playlist.name) } : unconfirmed(service);
     }
   }
   if (created) {
@@ -249,11 +245,13 @@ export async function createCopiesAction(_prev: ActionState, formData: FormData)
   }
   revalidatePath(`/playlists/${id}`);
   revalidatePath("/dashboard");
-  return { error };
+  return failure ?? {};
 }
 
 /** The page already has the playlist, so unlike Add playlist there is nothing to select afterwards. */
-function checkForCopy(service: Provider): string {
-  const name = serviceName(service);
-  return `sinc couldn't confirm that the copy was created. Check ${name} for a playlist with this name.`;
+function unconfirmed(service: Provider): ActionState {
+  return {
+    title: "Couldn't confirm the copy",
+    error: `${serviceName(service)} didn't confirm that the copy was created, so sinc won't create another one. Check ${serviceName(service)} for a playlist with this name.`,
+  };
 }

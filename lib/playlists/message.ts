@@ -52,7 +52,7 @@ export function playlistMessage(
     return {
       tone: "info",
       title: "Spotify and Apple Music don't allow changes to this playlist",
-      body: "New songs can't be added on either service.",
+      body: "sinc can't add new songs to this playlist on either service.",
     };
   }
   if (readOnly.length === 1 && playlist.links.length === 2) {
@@ -75,7 +75,10 @@ function notCopied(playlist: PlaylistSummary, connections: Pick<Connection, "pro
     return {
       tone: "info",
       title,
-      body: `${label} ${names(blocked, "and")} to copy this playlist there.`,
+      body:
+        canCopy.length > 0
+          ? `Create a copy on ${names(canCopy, "and")}, or ${label.toLowerCase()} ${names(blocked, "and")} to copy it there too.`
+          : `${label} ${names(blocked, "and")} to copy this playlist there.`,
       link: { label, main: canCopy.length === 0 },
     };
   }

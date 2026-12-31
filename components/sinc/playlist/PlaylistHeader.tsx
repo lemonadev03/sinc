@@ -98,7 +98,7 @@ export function PlaylistHeader({
       {(copy.error || message) && (
         <VStack className="w-full shrink-0 px-4 pb-4 lg:px-0 lg:pb-6">
           {copy.error ? (
-            <Message tone="error" title="Couldn't create the copy" body={copy.error} />
+            <Message tone="error" title={copy.title ?? "Couldn't create the copy"} body={copy.error} />
           ) : (
             message && (
               <Message

@@ -42,7 +42,7 @@ it("says a copy wasn't created only when that's certain", () => {
     "Spotify didn't respond, so the copy wasn't created. Try again in a few minutes."
   );
   expect(copyFailure(new ProviderRateLimitError("apple", 1000), "apple", "Videoke")).toBe(
-    "Apple Music is limiting requests from sinc, so the copy wasn't created. Try again in a few minutes."
+    "Apple Music is limiting requests from sinc, so the copy wasn't created. Try again later."
   );
   expect(copyFailure(new ServiceError("apple", "token", 401, "reconnect"), "apple", "Videoke")).toContain("Reconnect in Settings");
   expect(copyFailure(new ServiceError("apple", "POST", 0, "network_error"), "apple", "Videoke")).toContain("couldn't confirm");

@@ -40,7 +40,7 @@ export function explainSelection(selected: AvailablePlaylist[], connected: reado
     return {
       text: first.editable
         ? `${first.name} will be copied to ${there}, and new songs added on either service will be added to the other. ${KEPT}`
-        : `${first.name} will be copied to ${there}, and new songs on ${here} will be added to the copy. ${here} doesn't allow changes to this playlist, so songs you add on ${there} can't be added to it. ${KEPT}`,
+        : `${first.name} will be copied to ${there}, and new songs on ${here} will be added to the copy. ${here} doesn't allow changes to this playlist, so songs you add on ${there} can't be added to ${first.name} on ${here}. ${KEPT}`,
       canAdd: true,
     };
   }

@@ -79,7 +79,7 @@ describe("failure messages", () => {
     [`spotify fetch failed: ${service(503, "service_unavailable")}; apple fetch failed: ${service(0, "network_error", "apple")}`, "Spotify and Apple Music didn't respond"],
     [`spotify fetch failed: ${new ProviderRateLimitError("spotify", 60_000).message}`, "Spotify is limiting requests from sinc"],
     [`spotify fetch failed: ${new ProviderRateLimitError("spotify", 60_000, true).message}`, "Spotify is limiting requests from sinc"],
-    [`spotify fetch failed: ${service(401, "unauthorized")}`, "Spotify needs you to reconnect"],
+    [`spotify fetch failed: ${service(401, "unauthorized")}`, "The Spotify sign-in didn't work"],
     [`apple fetch failed: ${service(404, "playlist missing", "apple")}`, "The playlist wasn't found on Apple Music"],
     [`apple fetch failed: incomplete_playlist`, "Apple Music didn't return every song in the playlist"],
     [`spotify lookup failed: ${service(200, "invalid_response")}`, "Spotify returned an unexpected response"],
@@ -101,6 +101,16 @@ describe("failure messages", () => {
     expect(failureMessage(run("partial", summary, 0, 2), now, "UTC")).toBe("Spotify didn't respond. sinc will try again in 10 minutes.");
     expect(failureMessage(run("error", summary), now, "UTC", ago(-5))).toContain("in 10 minutes.");
     expect(failureMessage(run("error", summary), now, "UTC", ago(-90))).toContain("sinc will try again at 5:30 AM.");
+  });
+
+  it("doesn't count the songs of a sync that was cut short, or promise to find a missing playlist", () => {
+    expect(failureMessage(run("error", "sync interrupted"), now, "UTC")).toBe("The sync was interrupted. sinc will try again in 10 minutes.");
+    expect(failureMessage(run("error", "another sync took over this playlist"), now, "UTC")).toBe(
+      "Another sync of this playlist had already started. sinc will try again in 10 minutes."
+    );
+    expect(failureMessage(run("error", "spotify playlist missing"), now, "UTC")).toBe(
+      "The playlist wasn't found on Spotify, so no songs were added. Check that it's still in your Spotify library."
+    );
   });
 
   it("keeps read-only playlists apart from failures", () => {

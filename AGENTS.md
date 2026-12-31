@@ -55,6 +55,13 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - One Apple Music playlist still holds repeats added by the duplicate bug fixed in PR 2. sinc never deletes, so
   its owner has to agree to a cleanup.
 - `sync_runs` is never trimmed. It was 24 MB at the end of 2026.
+- A playlist that lost its copy can't be linked to an existing one: after a create that the service never
+  confirmed, or after disconnecting and reconnecting a service. The first stays without a copy, and the second
+  offers Create copy, which makes a second playlist. It needs a way to select the existing playlist; never match
+  by name.
+- A playlist's page loads every tab again on each refresh while it syncs (about 0.1 s for 1,250 songs). Refreshing
+  the list of playlists and importing a shared playlist write row by row. Fine at today's sizes.
+- A page that crashes shows the framework's own error text. `app/` has no error page yet.
 - postgres 4 and Astryx 0.7 are major upgrades, not started.
 
 <!-- ASTRYX:START -->

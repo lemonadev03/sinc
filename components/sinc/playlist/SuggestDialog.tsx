@@ -53,7 +53,7 @@ function Search({ playlistId }: { playlistId: string }) {
         // The same song usually comes back from both services.
         setSongs([...new Map(results.map((song) => [songKey(song), song])).values()].slice(0, SHOWN));
       } catch {
-        if (!search.signal.aborted) setError("The search didn't finish. Check your connection and try again.");
+        if (!search.signal.aborted) setError("The search didn't finish. Edit the search to try again.");
       }
     }, WAIT_MS);
     return () => {
@@ -71,7 +71,7 @@ function Search({ playlistId }: { playlistId: string }) {
       setSuggested((all) => ({ ...all, [key]: "sent" }));
     } else {
       setSuggested(({ [key]: _, ...others }) => others);
-      setError("This song couldn't be suggested. The owner may have stopped sharing the playlist.");
+      setError("This song couldn't be suggested. Try again, or ask the owner whether the playlist is still shared.");
     }
   }
 

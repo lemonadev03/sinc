@@ -90,6 +90,8 @@ type GroupRequest = { ids: string[]; name?: string; mirror?: boolean } | { canon
 
 const linked = { ok: false, error: "This playlist is already synced." } as const;
 const unavailable = { ok: false, error: "This playlist is no longer in your list. Select Refresh list and try again." } as const;
+const oneLinked = { ok: false, error: "One of these playlists is already synced." } as const;
+const oneUnavailable = { ok: false, error: "One of these playlists is no longer in your list. Select Refresh list and try again." } as const;
 
 function mirrorId(source: string, provider: string) {
   return (
@@ -143,7 +145,7 @@ async function prepareGroup(
         .where(and(eq(providerPlaylists.userId, userId), inArray(providerPlaylists.id, request.ids)))
         .orderBy(providerPlaylists.id)
         .for("update");
-      if (rows.length !== request.ids.length || rows.some((r) => r.archivedAt)) return unavailable;
+      if (rows.length !== request.ids.length || rows.some((r) => r.archivedAt)) return request.ids.length > 1 ? oneUnavailable : unavailable;
       if (new Set(rows.map((r) => r.provider)).size !== rows.length) {
         return { ok: false, error: "Select one playlist from each service." };
       }
@@ -152,7 +154,7 @@ async function prepareGroup(
         .from(playlistLinks)
         .where(inArray(playlistLinks.providerPlaylistId, request.ids))
         .limit(1);
-      if (existing) return linked;
+      if (existing) return request.ids.length > 1 ? oneLinked : linked;
       ids.push(...request.ids);
       name = request.name?.trim() || rows.find((r) => r.id === ids[0])!.name;
       source = "playlist:" + ids[0];

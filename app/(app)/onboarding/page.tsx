@@ -19,7 +19,7 @@ export default async function AddPlaylistPage({ searchParams }: { searchParams: 
     return (
       <>
         <PageHeader title="Add playlist" />
-        <NoPlaylists connected={0} />
+        <NoPlaylists connected={[]} />
       </>
     );
   }

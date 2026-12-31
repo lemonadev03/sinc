@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { VStack } from "@astryxdesign/core/VStack";
 import type { Connection, PlaylistSummary } from "@/lib/playlists/data";
-import { failureMessage } from "@/lib/playlists/failure";
+import { failureMessage, nextTry } from "@/lib/playlists/failure";
 import { serviceName, signInExpiresAt, signInExpiresSoon } from "@/lib/services";
 import { formatDate } from "@/lib/time";
 import { Button } from "../Button";
@@ -40,19 +40,18 @@ function pick({ connections, playlists, retryAt, now, timeZone }: Parameters<typ
     .filter((p) => p.status === "failed")
     .sort((a, b) => (b.lastRun?.completedAt?.getTime() ?? 0) - (a.lastRun?.completedAt?.getTime() ?? 0));
   if (failed?.lastRun) {
-    const body = failureMessage(failed.lastRun, now, timeZone, retryAt);
     return others.length === 0 ? (
       <Message
         tone="error"
         title={`${failed.name} couldn't sync`}
-        body={body}
+        body={failureMessage(failed.lastRun, now, timeZone, retryAt)}
         action={<Button label="View playlist" variant="secondary" size="phone-full" href={`/playlists/${failed.id}`} />}
       />
     ) : (
       <Message
         tone="error"
         title={`${others.length + 1} playlists couldn't sync`}
-        body={body}
+        body={nextTry(now, timeZone, retryAt)}
         action={<Button label="View playlists" variant="secondary" size="phone-full" href="/playlists" />}
       />
     );
