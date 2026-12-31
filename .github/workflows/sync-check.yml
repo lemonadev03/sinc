@@ -1,0 +1,21 @@
+name: sync-check
+
+# Fails, and so emails whoever last changed the schedule below, when sinc has
+# stopped syncing or a sign-in needs renewing. Twice a day, because every check
+# wakes the website. GitHub turns schedules off after 60 days without repo activity.
+on:
+  schedule:
+    - cron: "23 0,12 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask sinc whether syncing works
+        run: |
+          curl -sS --fail-with-body --max-time 60 --retry 2 --retry-delay 30 \
+            https://sinc.lesmonsaluta.com/api/health
