@@ -11,6 +11,7 @@ import { refreshProviderPlaylists } from "@/lib/sync/groups";
 import { getSpotifyAdapter } from "@/lib/providers";
 import { getSessionUser } from "@/lib/auth";
 import { log } from "@/lib/log";
+import { CONNECT_FROM_COOKIE, connectedFrom, withConnectError, type ConnectError } from "@/lib/connect";
 import { SPOTIFY_STATE_COOKIE } from "@/lib/constants";
 
 export async function GET(req: NextRequest) {
@@ -22,15 +23,15 @@ export async function GET(req: NextRequest) {
   const jar = await cookies();
   const cookieState = jar.get(SPOTIFY_STATE_COOKIE)?.value;
   jar.delete(SPOTIFY_STATE_COOKIE);
+  const from = connectedFrom(jar.get(CONNECT_FROM_COOKIE)?.value);
+  jar.delete(CONNECT_FROM_COOKIE);
+  const failed = (error: ConnectError) => NextResponse.redirect(base + withConnectError(from, error));
 
-  if (!code || !cookieState || cookieState !== state) {
-    return NextResponse.redirect(`${base}/settings/connections?error=oauth_state`);
-  }
+  if (!cookieState || cookieState !== state) return failed("oauth_state");
   const userId = state.split(".")[1];
-  if (!userId || (await getSessionUser())?.id !== userId) return NextResponse.redirect(`${base}/settings/connections?error=oauth_state`);
-  if (!spotifyConfigured()) {
-    return NextResponse.redirect(`${base}/settings/connections?error=not_configured`);
-  }
+  if (!userId || (await getSessionUser())?.id !== userId) return failed("oauth_state");
+  if (!code) return failed(url.searchParams.get("error") === "access_denied" ? "spotify_cancelled" : "spotify_failed");
+  if (!spotifyConfigured()) return failed("spotify_unavailable");
 
   try {
     const exchanged = await exchangeSpotifyTokenSafely(code);
@@ -79,10 +80,10 @@ export async function GET(req: NextRequest) {
       log.warn("initial spotify playlist index failed", { err: "request_failed" });
     }
 
-    return NextResponse.redirect(`${base}/onboarding?connected=spotify`);
+    return NextResponse.redirect(base + from);
   } catch {
     log.error("spotify oauth callback failed", { err: "request_failed" });
-    return NextResponse.redirect(`${base}/settings/connections?error=spotify_failed`);
+    return failed("spotify_failed");
   }
 }
 
