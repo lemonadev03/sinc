@@ -102,7 +102,8 @@ The every-10-minute job is `scripts/cron.mts` (`pnpm worker`): one sync of every
 exit, with an 8-minute limit. `POST /api/cron/sync` with `Bearer ${CRON_SECRET}` runs the same sync by hand.
 
 When Spotify or Apple Music asks sinc to slow down, `provider_limits` holds the time it may ask again, and
-both the website and the scheduled job wait for it. Spotify also has a total request allowance (`QUOTA_EXCEEDED`)
+both the website and the scheduled job wait for it. A scheduled run that only had to wait finishes normally, so
+a run marked Crashed in Railway means something else failed. Spotify also has a total request allowance (`QUOTA_EXCEEDED`)
 that it doesn't publish. On 2026-12-31 it paused sinc for over 10 hours, when every run still read every playlist in full.
 
 ## Spotify AI-policy compliance

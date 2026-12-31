@@ -40,6 +40,8 @@ export type SyncOutcome = {
   appleAddedCount: number;
   unmatchedCount: number;
   errorSummary: string | null;
+  /** The only thing in the way was a service asking sinc to wait. */
+  paused?: boolean;
 };
 
 /** Runs started by this process and not finished yet: run id -> canonical playlist id. */
@@ -344,6 +346,11 @@ export async function syncCanonicalPlaylist(
     errorSummary: null,
   };
   const errors: string[] = [];
+  let pauses = 0;
+  const failed = (what: string, err: unknown) => {
+    errors.push(`${what} failed: ${summarizeError(err)}`);
+    if (err instanceof ProviderRateLimitError) pauses++;
+  };
 
   try {
     const links = await db
@@ -477,7 +484,7 @@ export async function syncCanonicalPlaylist(
         await db.update(playlistLinks).set({ readRevision: revision, readAt: new Date() }).where(eq(playlistLinks.id, link.linkId));
       } catch (err) {
         if (stopService(err)) stopped.add(provider);
-        errors.push(`${provider} fetch failed: ${summarizeError(err)}`);
+        failed(`${provider} fetch`, err);
         await maybeMarkDeleted(db, link.ppRowId, err);
       }
     }
@@ -525,7 +532,7 @@ export async function syncCanonicalPlaylist(
           items = await adapter.getPlaylistItems(link.providerPlaylistId);
         } catch (err) {
           if (stopService(err)) stopped.add(provider);
-          errors.push(`${provider} fetch failed: ${summarizeError(err)}`);
+          failed(`${provider} fetch`, err);
           await maybeMarkDeleted(db, link.ppRowId, err);
           continue;
         }
@@ -554,7 +561,7 @@ export async function syncCanonicalPlaylist(
           } catch (err) {
             // Stop looking songs up here, but still add the ones that need no
             // lookup and let the other provider have its turn.
-            errors.push(`${provider} lookup failed: ${summarizeError(err)}`);
+            failed(`${provider} lookup`, err);
             if (stopService(err)) {
               stopped.add(provider);
               break;
@@ -612,7 +619,7 @@ export async function syncCanonicalPlaylist(
             batch.map((c) => c.providerTrackId)
           );
         } catch (err) {
-          errors.push(`${provider} add failed: ${summarizeError(err)}`);
+          failed(`${provider} add`, err);
           if (wasNotProcessed(err)) {
             // Nothing was added, so the songs are free to go in the next run.
             await db.delete(playlistPlacements).where(and(
@@ -643,6 +650,7 @@ export async function syncCanonicalPlaylist(
     if (errors.length > 0) outcome.status = "partial";
     else if (outcome.unmatchedCount > 0) outcome.status = "partial";
     else outcome.status = "success";
+    outcome.paused = pauses > 0 && pauses === errors.length;
     outcome.errorSummary = errors.length > 0 ? errors.join("; ").slice(0, 1000) : null;
   } catch (err) {
     outcome.status = "error";

@@ -40,15 +40,21 @@ export function reportSync(run: { attempted: number; results: Record<string, Syn
   let spotifyAddedCount = 0;
   let appleAddedCount = 0;
   let failed = 0;
+  let paused = 0;
   for (const outcome of Object.values(run.results)) {
     counts[outcome.status]++;
     spotifyAddedCount += outcome.spotifyAddedCount;
     appleAddedCount += outcome.appleAddedCount;
+    // A service asking sinc to wait isn't a failure. /api/health reports long pauses.
+    if (outcome.paused) {
+      paused++;
+      continue;
+    }
     // Unmatched songs alone produce a partial result without an error.
     if (outcome.status === "error" || (outcome.status === "partial" && outcome.errorSummary)) failed++;
   }
   const ok = failed === 0 || failed < run.attempted - counts.skipped;
-  const report = { ok, attempted: run.attempted, counts, failed, spotifyAddedCount, appleAddedCount };
+  const report = { ok, attempted: run.attempted, counts, failed, paused, spotifyAddedCount, appleAddedCount };
   log.info("sync run complete", { ...report, seconds: Math.round((Date.now() - startedAt) / 1000) });
   return report;
 }
