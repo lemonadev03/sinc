@@ -32,7 +32,7 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
   return (
     <ConnectFrame>
       <VStack gap={8} hAlign="center" className="mx-auto w-full max-w-160 px-4 pt-8 pb-8 lg:flex-1 lg:justify-center lg:pt-0 lg:pb-23">
-        <ServicesArt connected={services.some((service) => service.isConnected) ? "one" : "none"} />
+        <ServicesArt connected={services.filter((service) => service.isConnected).map((service) => service.provider)} />
         <VStack hAlign="center" className="w-full gap-6 lg:gap-8">
           <Heading level={1} justify="center" textWrap="balance">
             Connect both music accounts

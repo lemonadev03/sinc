@@ -8,7 +8,7 @@ export function NoPlaylists({ connected }: { connected: Provider[] }) {
   if (connected.length === 0) {
     return (
       <EmptyState
-        connected="none"
+        connected={connected}
         title="No playlists"
         body="Connect Spotify and Apple Music to see your playlists here."
         action={<Button label="Connect accounts" variant="primary" href="/connect" />}
@@ -17,7 +17,7 @@ export function NoPlaylists({ connected }: { connected: Provider[] }) {
   }
   return (
     <EmptyState
-      connected={connected.length === 1 ? "one" : "both"}
+      connected={connected}
       title="No playlists"
       body={`Create a playlist on ${connected.map(serviceName).join(" or ")}, then select Refresh list.`}
     />

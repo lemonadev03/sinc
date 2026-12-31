@@ -1,4 +1,5 @@
 import { getSessionUser } from "@/lib/auth";
+import { SERVICES } from "@/lib/services";
 import { Button } from "./Button";
 import { EmptyState } from "./EmptyState";
 import { SignedOutFrame } from "./Frames";
@@ -9,7 +10,7 @@ export const PAGE_NOT_FOUND: Copy = { title: "Page not found", body: "Check the 
 
 /** What a page that isn't there says. On its own inside AppFrame. */
 export function UnavailableMessage({ title, body }: Copy) {
-  return <EmptyState connected="both" level={1} title={title} body={body} action={<Button label="Go to home page" variant="primary" href="/" />} />;
+  return <EmptyState connected={SERVICES} level={1} title={title} body={body} action={<Button label="Go to home page" variant="primary" href="/" />} />;
 }
 
 /** The same as a whole page. Log in is left out for people who are signed in. */
