@@ -31,6 +31,12 @@ const LOOKUP_RETRY_MS = 6 * 60 * 60 * 1000;
  */
 const FULL_READ_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * A song sent without a reply is reported once a full read this much later still doesn't have it.
+ * Services can take minutes to show a change, so an earlier read proves nothing.
+ */
+const CONFIRM_AFTER_MS = 60 * 60 * 1000;
+
 export type SyncTrigger = "cron" | "manual" | "onboarding";
 
 export type SyncOutcome = {
@@ -194,6 +200,32 @@ async function markPlaced(db: AppDb, providerPlaylistRowId: string, canonicalTra
         set: { status: "placed", updatedAt },
       });
   }
+}
+
+/** Songs sent to a playlist without a reply, long enough ago to have shown up. `reported` ones are already on the person's list. */
+async function overdueSongs(db: AppDb, canonicalPlaylistId: string, provider: Provider, providerPlaylistRowId: string) {
+  return db
+    .select({
+      canonicalTrackId: playlistPlacements.canonicalTrackId,
+      firstSeenProvider: canonicalPlaylistTracks.firstSeenProvider,
+      reported: unmatchedTracks.id,
+    })
+    .from(playlistPlacements)
+    .innerJoin(canonicalPlaylistTracks, and(
+      eq(canonicalPlaylistTracks.canonicalTrackId, playlistPlacements.canonicalTrackId),
+      eq(canonicalPlaylistTracks.canonicalPlaylistId, canonicalPlaylistId)
+    ))
+    .leftJoin(unmatchedTracks, and(
+      eq(unmatchedTracks.canonicalPlaylistId, canonicalPlaylistId),
+      eq(unmatchedTracks.canonicalTrackId, playlistPlacements.canonicalTrackId),
+      eq(unmatchedTracks.status, "open"),
+      eq(unmatchedTracks.reason, `not confirmed on ${provider}`)
+    ))
+    .where(and(
+      eq(playlistPlacements.providerPlaylistId, providerPlaylistRowId),
+      eq(playlistPlacements.status, "sending"),
+      lt(playlistPlacements.updatedAt, new Date(Date.now() - CONFIRM_AFTER_MS))
+    ));
 }
 
 /** Close "unmatched" entries of songs that are in the playlist after all. */
@@ -408,7 +440,9 @@ export async function syncCanonicalPlaylist(
         const revision = await currentRevision(adapter, link.providerPlaylistId);
         if (
           trigger === "cron" && revision !== null && revision === link.readRevision &&
-          link.readAt !== null && link.readAt.getTime() > Date.now() - FULL_READ_MS
+          link.readAt !== null && link.readAt.getTime() > Date.now() - FULL_READ_MS &&
+          // A song that never arrived leaves the playlist unchanged, so look once before reporting it.
+          (await overdueSongs(db, canonicalPlaylistId, provider, link.ppRowId)).every((song) => song.reported)
         ) {
           unchanged.add(link.ppRowId);
           continue;
@@ -488,6 +522,14 @@ export async function syncCanonicalPlaylist(
           link.ppRowId,
           present.filter((id) => bySong.get(id)?.status !== "placed")
         );
+        // Never sent again: the service may have added it and be late to show it.
+        for (const song of await overdueSongs(db, canonicalPlaylistId, provider, link.ppRowId)) {
+          if (song.reported) continue;
+          await recordUnmatched(db, canonicalPlaylistId, song.firstSeenProvider, song.canonicalTrackId, `not confirmed on ${provider}`, {
+            canonicalTrackId: song.canonicalTrackId,
+          });
+        }
+        await resolveUnmatched(db, canonicalPlaylistId, provider, link.ppRowId);
         currentItemsByLink.set(link.ppRowId, items);
         await db.update(playlistLinks).set({ readRevision: revision, readAt: new Date() }).where(eq(playlistLinks.id, link.linkId));
       } catch (err) {

@@ -5,6 +5,7 @@ import { COPY_ID } from "@/lib/constants";
 import { getConnections, getPlaylists, type LinkedPlaylist, type PlaylistSummary } from "@/lib/playlists/data";
 import { getActivity, getFollowedCopy, getNotFound, getSharedCover, getSongs, missingFrom, splitLabel } from "@/lib/playlists/detail";
 import { missingServices, playlistMessage } from "@/lib/playlists/message";
+import { notAddedText } from "@/lib/playlists/not-added";
 import type { Provider } from "@/lib/providers/types";
 import { createOrGetShare, detachFollow, getShareBySlug, importShared } from "@/lib/sharing";
 import { makeTestDb, seedCanonicalGroup, seedConnection, seedProviderPlaylist, seedUser } from "./helpers";
@@ -128,6 +129,46 @@ it("reads the service that doesn't have a song from the engine's reason", () => 
   expect(missingFrom({ source: "spotify", reason: "no match on spotify" })).toBe("spotify");
   expect(missingFrom({ source: "spotify", reason: "no match on apple" })).toBe("apple");
   expect(missingFrom({ source: "apple", reason: "local file — cannot be mirrored" })).toBe("spotify");
+});
+
+it("tells a song that never arrived from one a service doesn't have", async () => {
+  const { db, playlist } = await setup();
+  const row = { canonicalPlaylistId: playlist, sourceProvider: "spotify" };
+  await db.insert(schema.unmatchedTracks).values([
+    { ...row, id: "a", sourceTrackId: "a", canonicalTrackId: "First", reason: "not confirmed on apple" },
+    { ...row, id: "b", sourceTrackId: "b", canonicalTrackId: "Second", reason: "no match on apple" },
+  ]);
+  const states = async (songs: ReturnType<typeof getSongs>) =>
+    (await songs).map((song) => [song.title, song.notFoundOn, song.notAdded]);
+  const apple = [
+    ["First", "apple", true],
+    ["Second", "apple", false],
+  ];
+  expect(await states(getSongs(playlist))).toEqual(apple);
+  expect(await states(getNotFound(playlist))).toEqual(apple);
+
+  // The same two cases on Spotify, for songs first seen on Apple Music.
+  await db.update(schema.unmatchedTracks).set({ sourceProvider: "apple", reason: "not confirmed on spotify" }).where(eq(schema.unmatchedTracks.id, "a"));
+  await db.update(schema.unmatchedTracks).set({ sourceProvider: "apple", reason: "no match on spotify" }).where(eq(schema.unmatchedTracks.id, "b"));
+  const spotify = [
+    ["First", "spotify", true],
+    ["Second", "spotify", false],
+  ];
+  expect(await states(getSongs(playlist))).toEqual(spotify);
+  expect(await states(getNotFound(playlist))).toEqual(spotify);
+
+  // A followed playlist's song: the reason names the service, whatever it was first seen on.
+  expect(missingFrom({ source: "spotify", reason: "not confirmed on spotify" })).toBe("spotify");
+  expect(missingFrom({ source: "apple", reason: "not confirmed on apple" })).toBe("apple");
+});
+
+it("asks to add one or several songs that never arrived by hand", () => {
+  expect(notAddedText("apple", 1)).toBe(
+    "Add this song in Apple Music yourself. sinc sent it once and won't send it again, because a second try could add it twice."
+  );
+  expect(notAddedText("spotify", 2)).toBe(
+    "Add these songs in Spotify yourself. sinc sent them once and won't send them again, because a second try could add them twice."
+  );
 });
 
 it("leaves a running sync out of the activity", async () => {

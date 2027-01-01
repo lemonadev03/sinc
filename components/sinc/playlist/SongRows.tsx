@@ -5,7 +5,7 @@ import type { Song } from "@/lib/playlists/detail";
 import { serviceName } from "@/lib/services";
 import { Row, Rows } from "../Rows";
 
-/** Songs in order: title, artist, and the service a song wasn't found on. Side by side from 1024. */
+/** Songs in order: title, artist, and the service a song wasn't found on or added to. Side by side from 1024. */
 export function SongRows({ songs, label }: { songs: Song[]; label: string }) {
   return (
     <Rows label={label}>
@@ -21,7 +21,7 @@ export function SongRows({ songs, label }: { songs: Song[]; label: string }) {
               </Text>
               {song.notFoundOn && (
                 <Text type="supporting" color="warning" weight="medium" className="shrink-0 whitespace-nowrap">
-                  Not found on {serviceName(song.notFoundOn)}
+                  {song.notAdded ? "Not added to" : "Not found on"} {serviceName(song.notFoundOn)}
                 </Text>
               )}
             </HStack>

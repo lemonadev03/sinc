@@ -19,6 +19,8 @@ export type Song = {
   artist: string | null;
   /** The service that doesn't have this song. */
   notFoundOn: Provider | null;
+  /** sinc sent the song to that service and it never arrived, so it isn't sent again. */
+  notAdded: boolean;
 };
 
 /**
@@ -27,9 +29,11 @@ export type Song = {
  * on the service it came from.
  */
 export function missingFrom({ source, reason }: { source: string; reason: string }): Provider {
-  const named = /^no match on (spotify|apple)/.exec(reason)?.[1];
+  const named = /^(?:no match|not confirmed) on (spotify|apple)/.exec(reason)?.[1];
   return (named as Provider | undefined) ?? (source === "spotify" ? "apple" : "spotify");
 }
+
+const isNotAdded = (reason: string) => reason.startsWith("not confirmed on ");
 
 /** A song with no saved track is labeled "Title — Artist" by the sync engine. */
 export function splitLabel(label: string | null): { title: string; artist: string | null } {
@@ -65,6 +69,7 @@ export async function getNotFound(playlistId: string): Promise<Song[]> {
     id: row.id,
     ...(row.title === null ? splitLabel(row.label) : { title: row.title, artist: row.artist }),
     notFoundOn: missingFrom(row),
+    notAdded: isNotAdded(row.reason),
   }));
 }
 
@@ -83,8 +88,11 @@ export async function getSongs(playlistId: string): Promise<Song[]> {
       .from(unmatchedTracks)
       .where(and(eq(unmatchedTracks.canonicalPlaylistId, playlistId), eq(unmatchedTracks.status, "open"))),
   ]);
-  const notFoundOn = new Map(missing.map((row) => [row.id, missingFrom(row)]));
-  return songs.map((song) => ({ ...song, notFoundOn: notFoundOn.get(song.id) ?? null }));
+  const open = new Map(missing.map((row) => [row.id, row]));
+  return songs.map((song) => {
+    const row = open.get(song.id);
+    return { ...song, notFoundOn: row ? missingFrom(row) : null, notAdded: !!row && isNotAdded(row.reason) };
+  });
 }
 
 const RUNS = 50;

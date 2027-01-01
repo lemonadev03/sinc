@@ -172,7 +172,7 @@ describe("never adds the same song twice", () => {
     }
     expect(attempts).toHaveLength(1);
     const open = await db.select().from(schema.unmatchedTracks).where(eq(schema.unmatchedTracks.status, "open"));
-    expect(open).toHaveLength(0);
+    expect(open.map((u) => u.reason)).toEqual(["not confirmed on apple"]); // am8 never arrived, am9 did
   });
 
   it("tries again in the next run after a rate limit, since nothing was added", async () => {
@@ -258,6 +258,62 @@ describe("never adds the same song twice", () => {
     await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
     await syncCanonicalPlaylist(userId, canonicalId, "cron", { spotify, apple }, db);
     expect(sent.filter((id) => id === "amT")).toHaveLength(1);
+  });
+
+  describe("a song sent without a reply", () => {
+    const unanswered = async (arrives: boolean) => {
+      const pair = await setupPair();
+      const { db, userId, canonicalId, spotify, apple, amRow } = pair;
+      // Both services say their playlist is unchanged, so scheduled runs skip the full read.
+      const revision = (fake: FakeAdapter, id: string) => async () => JSON.stringify(fake.playlists.get(id)!.items.map((t) => t.providerTrackId));
+      Object.assign(spotify, { getPlaylistRevision: revision(spotify, "sp-pl-1") });
+      Object.assign(apple, { getPlaylistRevision: revision(apple, "am-pl-1") });
+      const add = apple.addTracks.bind(apple);
+      const sent: string[][] = [];
+      apple.addTracks = async (id, ids) => {
+        sent.push(ids);
+        if (arrives) await add(id, ids);
+        throw new ServiceError("apple", "POST", 0, "network_error");
+      };
+      const read = vi.spyOn(apple, "getPlaylistItems");
+      const run = (trigger: "cron" | "manual" = "cron") => syncCanonicalPlaylist(userId, canonicalId, trigger, { spotify, apple }, db);
+      const hourLater = () => db.update(schema.playlistPlacements)
+        .set({ updatedAt: new Date(Date.now() - 61 * 60 * 1000) }).where(eq(schema.playlistPlacements.providerPlaylistId, amRow));
+      const open = async () => (await db.select().from(schema.unmatchedTracks).where(eq(schema.unmatchedTracks.status, "open"))).map((u) => u.reason);
+      await run();
+      await run();
+      return { ...pair, sent, read, run, hourLater, open };
+    };
+
+    it("is reported once it had time to show up, never sent again, and clears when it appears", async () => {
+      const { apple, sent, read, run, hourLater, open } = await unanswered(false);
+      await run("manual");
+      expect(await open()).toEqual([]); // too soon to tell
+
+      await hourLater();
+      expect(await run()).toMatchObject({ status: "partial", unmatchedCount: 1, errorSummary: null });
+      expect(await open()).toEqual(["not confirmed on apple"]);
+      const reads = read.mock.calls.length;
+      await run();
+      expect(read).toHaveBeenCalledTimes(reads); // reported, so unchanged playlists are skipped again
+      await run("manual");
+      expect(await open()).toEqual(["not confirmed on apple"]);
+
+      // The person adds it by hand.
+      apple.playlists.get("am-pl-1")!.items.push(apple.catalog.find((t) => t.providerTrackId === "am1")!);
+      expect(await run()).toMatchObject({ status: "success", unmatchedCount: 0 });
+      expect(await open()).toEqual([]);
+      expect(sent).toEqual([["am1"]]);
+    });
+
+    it("is not reported or repeated when it did arrive", async () => {
+      const { apple, sent, run, hourLater, open } = await unanswered(true);
+      await hourLater();
+      expect(await run()).toMatchObject({ status: "success", unmatchedCount: 0 });
+      expect(await open()).toEqual([]);
+      expect(sent).toEqual([["am1"]]);
+      expect(apple.playlists.get("am-pl-1")!.items.map((t) => t.providerTrackId)).toEqual(["am3", "am1"]);
+    });
   });
 
   it("keeps a reservation even if the song's mapping changed", async () => {
