@@ -19,7 +19,7 @@ export default function PlaylistLoading() {
       </HStack>
       <VStack className="w-full shrink-0 gap-6 px-4 pt-2 pb-4 lg:flex-row lg:items-center lg:gap-8 lg:px-0 lg:pt-3 lg:pb-8">
         <HStack gap={4} vAlign="center" className="lg:contents">
-          <Placeholder className="size-22 rounded-full lg:size-42" />
+          <Placeholder className="size-22 rounded-xl lg:size-42 lg:rounded-ring-large" />
           <Placeholder className="h-8 w-42 rounded-md lg:hidden" />
         </HStack>
         <VStack gap={6} className="min-w-0 lg:flex-1">

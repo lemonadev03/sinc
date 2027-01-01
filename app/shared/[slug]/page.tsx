@@ -22,7 +22,7 @@ export default async function SharedPlaylistPage({ params }: { params: Promise<{
   if (!share || share.revokedAt) notFound();
 
   const viewer = await getSessionUser();
-  const [songs, cover, copy] = await Promise.all([
+  const [songs, { cover, picture }, copy] = await Promise.all([
     getSongs(share.canonicalId),
     getSharedCover(share.canonicalId),
     viewer ? getFollowedCopy(viewer.id, share.canonicalId) : null,
@@ -55,8 +55,8 @@ export default async function SharedPlaylistPage({ params }: { params: Promise<{
         className={`w-full shrink-0 gap-6 px-4 pt-4 pb-6 lg:flex-row lg:items-center lg:gap-8 lg:px-0 lg:pb-8 ${viewer ? "lg:pt-0" : "lg:pt-6"}`}
       >
         <HStack gap={4} vAlign="center" className="lg:contents">
-          <Cover cover={cover} size={128} className="lg:hidden" />
-          <Cover cover={cover} size={208} className="max-lg:hidden" />
+          <Cover cover={cover} picture={picture} size={128} className="lg:hidden" />
+          <Cover cover={cover} picture={picture} size={208} className="max-lg:hidden" />
           <PlaylistName className="flex-1 lg:hidden">{share.name}</PlaylistName>
         </HStack>
         <VStack className="min-w-0 gap-6 lg:flex-1 lg:flex-row lg:items-start lg:gap-8">

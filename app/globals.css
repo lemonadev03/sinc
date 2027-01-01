@@ -45,8 +45,8 @@
   /* h-control and h-control-lg: button and field heights */
   --spacing-control: var(--size-element-md);
   --spacing-control-lg: var(--size-element-lg);
-  /* The sync ring's line sits this far inside its box */
-  --spacing-stroke: 1.5px;
+  /* Around a playlist's picture at 168: its corners, plus the 12 between them */
+  --radius-ring-large: calc(var(--radius-page) + --spacing(3));
   /* From the window's edge to the 960 column on signed-out pages */
   --spacing-page-edge: max(32px, calc(50vw - 480px));
   /* The home page's circles: what the headline leaves free, and never taller than suits the window */
@@ -59,6 +59,14 @@
   @keyframes turn {
     to {
       transform: rotate(360deg);
+    }
+  }
+
+  /* A syncing playlist's piece of line, once around a path 100 long */
+  --animate-travel: travel 1.4s linear infinite;
+  @keyframes travel {
+    to {
+      stroke-dashoffset: -100;
     }
   }
 }

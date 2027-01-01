@@ -28,12 +28,12 @@ export function SyncedGrid({ playlists }: { playlists: PlaylistSummary[] }) {
         Synced
       </Heading>
       <CoverGrid label="Synced playlists">
-        {playlists.map(({ id, name, cover, status, notFound }) => {
+        {playlists.map(({ id, name, cover, picture, status, notFound }) => {
           const color = status === "missing" ? "warning" : status === "failed" ? "error" : "secondary";
           return (
             <VStack as="li" key={id} className="min-w-0">
               <RouterLink href={`/playlists/${id}`} className="focus-ring flex flex-col gap-2 rounded-lg">
-                <Cover cover={cover} size="fill" paused={status === "paused"} />
+                <Cover cover={cover} picture={picture} size="fill" paused={status === "paused"} />
                 <VStack className="w-full">
                   <Text weight="medium" textWrap="pretty" display="block" className="wrap-anywhere">
                     {name}

@@ -30,7 +30,8 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - `Message`: `attention` needs an action, `error` is a failure, `info` is good to know.
 - `EmptyState` fills an empty page, `EmptySection` an empty tab or list.
 - `Dialog`, `Menu` (the More button) and `Field` (a labeled field with its error).
-- `SyncRing` shows a playlist's status, `Cover` only its artwork. Cover numbers come from `coverNumber`.
+- `SyncRing` shows a playlist's picture inside its status line, `Cover` the picture alone. Both take `picture` and
+  `cover`: the glass artwork stands in without a picture, numbered by `coverNumber`.
 - `Placeholder` in the content's shape on loading screens, with one `LoadingLabel`.
 - `PinnedBar`: a button above the phone tab bar. `Fade`: content ending behind any other pinned bar.
 - `playlist/`: the parts of the playlist page. `SongRows` also lists the songs of a shared playlist.
