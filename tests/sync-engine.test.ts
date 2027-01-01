@@ -481,6 +481,14 @@ it("stores explicit and supplies it to later catalog lookups", async () => {
   expect(row.explicit).toBe(true);
 });
 
+it("tells the other service which album a song was added from", async () => {
+  const { db, userId, canonicalId, spotify, apple } = await setupPair();
+  spotify.playlists.get("sp-pl-1")!.items[0].albumTitle = "Daylight";
+  const resolve = vi.spyOn(apple, "resolveTrack");
+  await syncCanonicalPlaylist(userId, canonicalId, "manual", { spotify, apple }, db);
+  expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ albumHint: "Daylight" }));
+});
+
 it("releases Apple auth denials without rejecting songs", async () => {
   const { db, userId, canonicalId, spotify, apple } = await setupPair();
   vi.spyOn(apple, "addTracks").mockRejectedValueOnce(new ServiceError("apple", "POST", 403, "reconnect"));

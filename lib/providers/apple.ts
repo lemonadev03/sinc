@@ -8,7 +8,7 @@ import {
   type ProviderTrack,
   type TrackResolution,
 } from "./types";
-import { isrcResultPlausible, metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
+import { compareReleases, isrcResultPlausible, metadataMatches, normalizeIsrc, onMixedCompilation, primaryCredit, type Release } from "../normalize";
 
 const API = "https://api.music.apple.com";
 
@@ -58,6 +58,8 @@ type AmAttributes = {
   canEdit?: boolean;
   hasCatalog?: boolean;
   trackCount?: number;
+  isCompilation?: boolean;
+  releaseDate?: string;
   url?: string;
   /** library songs carry the catalog id here even when the catalog relationship is missing */
   playParams?: { catalogId?: string };
@@ -67,7 +69,7 @@ type AmResource = {
   id: string;
   type: string;
   attributes?: AmAttributes;
-  relationships?: { catalog?: { data?: AmResource[] }; tracks?: { data?: AmResource[] } };
+  relationships?: { catalog?: { data?: AmResource[] }; tracks?: { data?: AmResource[] }; albums?: { data?: AmResource[] } };
 };
 
 export class AppleMusicAdapter implements MusicProviderAdapter {
@@ -209,6 +211,7 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
     artist: string;
     durationMs: number | null;
     explicitHint?: boolean;
+    albumHint?: string;
   }): Promise<TrackResolution> {
     const isrc = normalizeIsrc(canonical.isrc);
     if (!this.storefront) throw new ServiceError("apple", "GET", 0, "missing_storefront");
@@ -218,10 +221,21 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
       (canonical.explicitHint == null || canonical.explicitHint === (s.attributes.contentRating === "explicit"));
     const distance = (s: AmResource) => canonical.durationMs == null || s.attributes?.durationInMillis == null
       ? Infinity : Math.abs(s.attributes.durationInMillis - canonical.durationMs);
+    const release = (s: AmResource): Release => {
+      const album = s.relationships?.albums?.data?.[0]?.attributes;
+      return {
+        album: album?.name ?? s.attributes?.albumName,
+        albumArtist: album?.artistName,
+        compilation: album?.isCompilation,
+        releaseDate: album?.releaseDate,
+      };
+    };
     const rank = (a: AmResource, b: AmResource) =>
-      Number(!!b.attributes?.playParams) - Number(!!a.attributes?.playParams) || distance(a) - distance(b);
+      Number(!!b.attributes?.playParams) - Number(!!a.attributes?.playParams)
+      || compareReleases(canonical, release(a), release(b)) || (distance(a) < distance(b) ? -1 : distance(a) > distance(b) ? 1 : 0);
+    let compilationOnly: TrackResolution | null = null;
     if (isrc) {
-      const res = await this.api<{ data: AmResource[] }>(`${catalog}/songs?filter[isrc]=${isrc}`);
+      const res = await this.api<{ data: AmResource[] }>(`${catalog}/songs?filter[isrc]=${isrc}&include=albums`);
       const song = res.data?.filter(eligible)
         .filter((s) => !s.attributes?.isrc || normalizeIsrc(s.attributes.isrc) === isrc)
         .filter((s) => isrcResultPlausible(canonical, {
@@ -231,20 +245,30 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
         }))
         .sort(rank)[0];
       if (song) {
-        return { status: "matched", providerTrackId: song.id, providerUri: null, matchMethod: "isrc", confidence: 95 };
+        const match = { status: "matched", providerTrackId: song.id, providerUri: null, matchMethod: "isrc", confidence: 95 } as const;
+        if (!onMixedCompilation(canonical.artist, release(song))) return match;
+        // The artist's own release can carry another ISRC, so look for it by title before settling.
+        compilationOnly = match;
       }
     }
 
     const term = `${canonical.title} ${primaryCredit(canonical.artist)}`.trim();
-    if (!term) return { status: "unmatched", reason: "missing title/artist" };
+    if (!term) return compilationOnly ?? { status: "unmatched", reason: "missing title/artist" };
     const search = await this.api<{ results: { songs?: { data: AmResource[] } } }>(
       `${catalog}/search?term=${encodeURIComponent(term)}&types=songs&limit=10`
     );
-    const best = search.results?.songs?.data?.filter(eligible).filter((s) => metadataMatches(canonical, {
+    const found = (search.results?.songs?.data ?? []).filter(eligible).filter((s) => metadataMatches(canonical, {
       title: s.attributes?.name ?? "",
       artist: s.attributes?.artistName ?? "",
       durationMs: s.attributes?.durationInMillis,
-    })).sort(rank)[0];
+    }));
+    // Search results don't say whose album a song is on.
+    const withAlbums = found.length
+      ? (await this.api<{ data: AmResource[] }>(`${catalog}/songs?ids=${found.map((s) => s.id).join(",")}&include=albums`)).data ?? []
+      : [];
+    const albums = new Map(withAlbums.map((s) => [s.id, s.relationships]));
+    const best = found.map((s) => ({ ...s, relationships: albums.get(s.id) ?? s.relationships })).sort(rank)[0];
+    if (compilationOnly && (!best?.attributes?.playParams || onMixedCompilation(canonical.artist, release(best)))) return compilationOnly;
     if (best) {
       return { status: "matched", providerTrackId: best.id, providerUri: null, matchMethod: "metadata", confidence: 80 };
     }

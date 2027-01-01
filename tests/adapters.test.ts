@@ -243,6 +243,7 @@ it("handles a joint credit in either direction and rejects a different duration,
   const fetch = vi.fn()
     .mockResolvedValueOnce(jsonResponse({ tracks: { items: [sp] } }))
     .mockResolvedValueOnce(jsonResponse({ results: { songs: { data: [{ id: "1", type: "songs", attributes: am }] } } }))
+    .mockResolvedValueOnce(jsonResponse({ data: [] }))
     .mockResolvedValueOnce(jsonResponse({ tracks: { items: [
       { ...sp, duration_ms: 210000 }, { ...sp, explicit: true }, { ...sp, name: "Morning (Radio Edit)" },
     ] } }))
@@ -277,11 +278,61 @@ it("skips another artist's song filed under the same ISRC and finds the real one
   const fetch = vi.fn()
     .mockResolvedValueOnce(jsonResponse({ data: [am("1", "Morning Freestyle", "Someone", 77000)] }))
     .mockResolvedValueOnce(jsonResponse({ results: { songs: { data: [am("2", "Morning", "North & South", 200000)] } } }))
+    .mockResolvedValueOnce(jsonResponse({ data: [] }))
     .mockResolvedValueOnce(jsonResponse({ tracks: { items: [sp("a", "Morning Freestyle", "Someone", 77000)] } }))
     .mockResolvedValueOnce(jsonResponse({ tracks: { items: [sp("b", "Morning", "North", 200000)] } }));
   vi.stubGlobal("fetch", fetch);
   expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "2", matchMethod: "metadata" });
   expect(await spotify.resolveTrack(wanted)).toMatchObject({ providerTrackId: "b", matchMethod: "metadata" });
+});
+
+const onAlbum = (id: string, name: string, artistName: string, releaseDate: string, isCompilation = false) => ({
+  id, type: "songs",
+  attributes: { name: "Morning", artistName: "North", albumName: name, durationInMillis: 200000, playParams: {} },
+  relationships: { albums: { data: [{ id: "a" + id, type: "albums", attributes: { name, artistName, releaseDate, isCompilation } }] } },
+});
+
+it("adds the song from its own album on Apple Music, not from a compilation", async () => {
+  const isrc = "ZZAAA1234567";
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ data: [
+    onAlbum("1", "Viral Hits", "Various Artists", "2019-01-01", true),
+    onAlbum("2", "Daylight (Deluxe)", "North", "2021-06-01"),
+    onAlbum("3", "Morning - Single", "North", "2020-02-01"),
+    onAlbum("4", "Daylight", "North & South", "2020-05-01"),
+  ] })));
+  expect(await apple.resolveTrack({ ...song, isrc })).toMatchObject({ providerTrackId: "3" });
+  expect(await apple.resolveTrack({ ...song, isrc, albumHint: "Daylight" })).toMatchObject({ providerTrackId: "4" });
+  expect(await apple.resolveTrack({ ...song, isrc, albumHint: "Morning" })).toMatchObject({ providerTrackId: "3" });
+});
+
+it("looks for the artist's release by title when the ISRC is only on compilations, and keeps the compilation if there is none", async () => {
+  const wanted = { ...song, isrc: "ZZAAA1234567" };
+  const mix = onAlbum("1", "Viral Hits", "Various Artists", "2019-01-01", true);
+  const own = onAlbum("2", "Daylight", "North", "2020-05-01");
+  const found = (...songs: object[]) => jsonResponse({ results: { songs: { data: songs } } });
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ data: [mix] }))
+    .mockResolvedValueOnce(found({ ...mix, relationships: undefined }, { ...own, relationships: undefined }))
+    .mockResolvedValueOnce(jsonResponse({ data: [mix, own] }))
+    .mockResolvedValueOnce(jsonResponse({ data: [mix] }))
+    .mockResolvedValueOnce(found());
+  vi.stubGlobal("fetch", fetch);
+  expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "2", matchMethod: "metadata" });
+  expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "1", matchMethod: "isrc" });
+});
+
+it("adds the song from its own album on Spotify, not from a compilation", async () => {
+  const isrc = "ZZAAA1234567";
+  const on = (id: string, name: string, artist: string, album_type: string, release_date: string) => ({
+    id, type: "track", name: "Morning", artists: [{ name: "North" }], duration_ms: 200000, external_ids: { isrc },
+    album: { name, album_type, release_date, artists: [{ name: artist }] },
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ tracks: { items: [
+    on("a", "Viral Hits", "Various Artists", "compilation", "2019"), on("b", "Daylight (Deluxe)", "North", "album", "2021-06-01"),
+    on("c", "Daylight", "North", "album", "2020-05-01"),
+  ] } })));
+  expect(await spotify.resolveTrack({ ...song, isrc })).toMatchObject({ providerTrackId: "c" });
+  expect(await spotify.resolveTrack({ ...song, isrc, albumHint: "Daylight (Deluxe)" })).toMatchObject({ providerTrackId: "b" });
 });
 
 it("excludes URLs, queries and bodies from provider errors", async () => {

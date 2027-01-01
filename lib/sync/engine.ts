@@ -389,6 +389,11 @@ export async function syncCanonicalPlaylist(
     const savedSongs = new SongIndex(saved);
     const occupied = new Set(saved.map((row) => row.key));
     const stopped = new Set<Provider>();
+    // The album each song was added from, to look for the same one on the other service.
+    const albums = new Map<string, string>();
+    const noteAlbum = (id: string, item: ProviderTrack) => {
+      if (item.albumTitle && !albums.has(id)) albums.set(id, item.albumTitle);
+    };
     for (const link of links) {
       const provider = link.provider as Provider;
       const adapter = adapters[provider];
@@ -423,11 +428,13 @@ export async function syncCanonicalPlaylist(
           // again would create a second copy that never counts as present.
           const mapped = mappedIds.get(item.providerTrackId);
           if (mapped) {
+            noteAlbum(mapped, item);
             if (ratings.get(mapped) == null) await saveRating(db, mapped, item.explicit);
             continue;
           }
           const known = knownSongs.find(item);
           if (known) {
+            noteAlbum(known.canonicalTrackId, item);
             if (known.explicit == null) await saveRating(db, known.canonicalTrackId, item.explicit);
             const mappedId = mappings.get(known.canonicalTrackId);
             const better = !mappedId || (isAppleLibraryId(provider, mappedId) && !isAppleLibraryId(provider, item.providerTrackId));
@@ -468,6 +475,7 @@ export async function syncCanonicalPlaylist(
           if (inserted) outcome.ingestedCount += 1;
           if (key.startsWith("meta:")) occupied.add(key);
           const added = { ...item, canonicalTrackId, firstSeenProvider: provider };
+          noteAlbum(canonicalTrackId, item);
           knownRows.push(added);
           knownSongs.add(added);
           mappings.set(canonicalTrackId, item.providerTrackId);
@@ -557,7 +565,7 @@ export async function syncCanonicalPlaylist(
           if (lookupsStopped || lookedUp.has(row.canonicalTrackId)) continue;
           let resolution;
           try {
-            resolution = await adapter.resolveTrack({ ...row, explicitHint: row.explicit ?? undefined });
+            resolution = await adapter.resolveTrack({ ...row, explicitHint: row.explicit ?? undefined, albumHint: albums.get(row.canonicalTrackId) });
           } catch (err) {
             // Stop looking songs up here, but still add the ones that need no
             // lookup and let the other provider have its turn.

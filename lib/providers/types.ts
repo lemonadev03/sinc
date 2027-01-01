@@ -52,6 +52,8 @@ export interface MusicProviderAdapter {
     artist: string;
     durationMs: number | null;
     explicitHint?: boolean;
+    /** The album the song was added from on the other service, when known. */
+    albumHint?: string;
   }): Promise<TrackResolution>;
   /** Catalog search for user-facing pickers (suggestions). Optional. */
   searchTracks?(term: string, limit?: number): Promise<ProviderTrack[]>;

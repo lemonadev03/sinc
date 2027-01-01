@@ -53,11 +53,13 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - Spotify's request allowance isn't published. If it pauses sinc again although unchanged playlists are skipped, the
   next step is a longer schedule (30 minutes instead of 10).
 - One Spotify playlist still holds repeats added by the duplicate bug fixed in PR 2. Its owner agreed to the cleanup and
-  the Apple Music side is done. Steps for the rest are in `.drive/opm-cleanup/NOTES.md`; it can run once Spotify's
-  pause ends (2027-01-01, about 1:00 AM).
-- The `snapshot_id` check that skips unchanged Spotify playlists has not run against Spotify yet, because it went live
-  during that pause. After it ends, confirm `playlist_links.read_revision` fills in and quiet runs skip the full read.
-- The failure email from `sync-check` has not been seen arriving yet. The first is due on the evening of 2026-12-31.
+  the Apple Music side is done. The Spotify pause is over, so the rest can run once Lesmon says so. Steps are in
+  `.drive/opm-cleanup/NOTES.md`. The owner also still has the old Apple Music copy to delete.
+- Songs added to Apple Music before sinc preferred the artist's own release are still on compilations. Apple's API
+  can't remove or replace songs in a playlist, so correcting them means a new playlist, and the owner deletes the old
+  one. The list per playlist is in `.drive/originals-2027-01-01/` (`show.py` prints it). Waits for Lesmon's choice.
+- `sync-check` failed as expected on 2026-12-31 (19:55 UTC), but no email about it is in Lesmon's work inbox. Check
+  which address GitHub notifies.
 - `sync_runs` is never trimmed. It was 24 MB at the end of 2026.
 - A playlist that lost its copy can't be linked to an existing one: after a create that the service never
   confirmed, or after disconnecting and reconnecting a service. The first stays without a copy, and the second

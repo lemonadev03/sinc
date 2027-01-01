@@ -78,7 +78,9 @@ runs, stale takeover after 15 min):
 3. For each linked playlist, compute missing canonical tracks (membership checked both by mapped
    provider ID and by identity key, so provider-side ID differences don't duplicate tracks).
 4. Resolve missing tracks using existing `TrackMapping` → ISRC → provider catalog ISRC lookup
-   (Apple `filter[isrc]`) → normalized metadata + duration + explicitness scoring. Low-confidence
+   (Apple `filter[isrc]`) → normalized metadata + duration + explicitness scoring. One recording is often
+   sold on dozens of albums, so sinc selects the album the song was added from, then the artist's own
+   releases, then the earliest, and uses a "Various Artists" compilation only when nothing else has the song. Low-confidence
    matches become visible `UnmatchedTrack` rows with retry, in the playlist's Not found tab, never silent
    wrong adds.
 5. Append in batches, never repeating a failed add in the same run (the provider may have applied it);
