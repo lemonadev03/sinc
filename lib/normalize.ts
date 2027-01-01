@@ -74,6 +74,37 @@ export function isrcResultPlausible(song: SongIdentity, candidate: SongIdentity)
     || normalizeTitle(song.title) === normalizeTitle(candidate.title);
 }
 
+export type Release = { album?: string | null; albumArtist?: string | null; compilation?: boolean; releaseDate?: string | null };
+
+function albumKey(album: string | null | undefined): string {
+  return album ? clean(album.replace(/\s+[-–—]\s*(?:single|ep)\s*$/i, "")) : "";
+}
+
+/** 0: the artist's own release. 1: somebody else's. 2: a compilation of several artists. */
+function releaseTier(artist: string, release: Release): number {
+  const own = normalizeArtist(primaryCredit(artist));
+  if (own && own === normalizeArtist(primaryCredit(release.albumArtist ?? ""))) return 0;
+  return release.compilation || clean(release.albumArtist ?? "") === "various artists" ? 2 : 1;
+}
+
+export function onMixedCompilation(artist: string, release: Release): boolean {
+  return releaseTier(artist, release) === 2;
+}
+
+/**
+ * Sorts the releases one recording is sold on: the album it was added from, then
+ * the artist's own releases, then the earliest. Services list a hit on dozens of
+ * "Various Artists" albums, in no useful order.
+ */
+export function compareReleases(song: { artist: string; albumHint?: string | null }, a: Release, b: Release): number {
+  const wanted = albumKey(song.albumHint);
+  const other = (r: Release) => Number(!wanted || albumKey(r.album) !== wanted);
+  const date = (r: Release) => r.releaseDate || "9999";
+  return other(a) - other(b)
+    || releaseTier(song.artist, a) - releaseTier(song.artist, b)
+    || (date(a) < date(b) ? -1 : date(a) > date(b) ? 1 : 0);
+}
+
 /**
  * Looks songs up by "is this the same song?", not by provider ID. Providers
  * sometimes omit the ISRC, or carry another one for the same recording, so an

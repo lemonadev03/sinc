@@ -8,7 +8,7 @@ import {
   type ProviderTrack,
   type TrackResolution,
 } from "./types";
-import { isrcResultPlausible, metadataMatches, normalizeIsrc, primaryCredit } from "../normalize";
+import { compareReleases, isrcResultPlausible, metadataMatches, normalizeIsrc, primaryCredit, type Release } from "../normalize";
 
 const API = "https://api.spotify.com/v1";
 const ACCOUNTS = "https://accounts.spotify.com/api/token";
@@ -76,7 +76,7 @@ type SpTrack = {
   duration_ms?: number;
   artists?: { name: string }[];
   external_ids?: { isrc?: string };
-  album?: { name?: string };
+  album?: { name?: string; album_type?: string; release_date?: string; artists?: { name: string }[] };
 };
 
 // Feb 2026: the item wrapper's key is `item` (episode-capable); `track` is the
@@ -205,8 +205,15 @@ export class SpotifyAdapter implements MusicProviderAdapter {
     artist: string;
     durationMs: number | null;
     explicitHint?: boolean;
+    albumHint?: string;
   }): Promise<TrackResolution> {
     const isrc = normalizeIsrc(canonical.isrc);
+    const release = ({ album }: SpTrack): Release => ({
+      album: album?.name,
+      albumArtist: album?.artists?.[0]?.name,
+      compilation: album?.album_type === "compilation",
+      releaseDate: album?.release_date,
+    });
     const search = async (query: string) => {
       const result = await this.api<{ tracks: { items: SpTrack[] } }>(
         `/search?type=track&limit=10&q=${encodeURIComponent(query)}`
@@ -214,7 +221,7 @@ export class SpotifyAdapter implements MusicProviderAdapter {
       return (result.tracks?.items ?? []).filter((t) =>
         t.id && !t.is_local && t.is_playable !== false && (!t.type || t.type === "track")
         && (canonical.explicitHint == null || canonical.explicitHint === (t.explicit ?? false))
-      );
+      ).sort((a, b) => compareReleases(canonical, release(a), release(b)));
     };
     if (isrc) {
       const exact = (await search(`isrc:${isrc}`)).find((t) =>
