@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { notFound, redirect } from "next/navigation";
 import { Text } from "@astryxdesign/core/Text";
 import { EmptySection } from "@/components/sinc/EmptyState";
@@ -12,6 +13,8 @@ import { getAppUrl } from "@/lib/config";
 import { getConnections, getPlaylists, getRetryAt, type PlaylistSummary } from "@/lib/playlists/data";
 import { getActivity, getNotFound, getShareSlug, getSongs } from "@/lib/playlists/detail";
 import { missingServices, playlistMessage } from "@/lib/playlists/message";
+import { notAddedText } from "@/lib/playlists/not-added";
+import { SERVICES, serviceName } from "@/lib/services";
 import { listSuggestions } from "@/lib/sharing";
 import { getTimeZone } from "@/lib/time-zone";
 
@@ -62,14 +65,25 @@ async function AllSongs({ playlist }: { playlist: PlaylistSummary }) {
 async function NotFound({ playlist }: { playlist: PlaylistSummary }) {
   const songs = await getNotFound(playlist.id);
   if (songs.length > 0) {
-    return (
-      <>
-        <Text color="body" textWrap="pretty" display="block" className="pt-4 pb-2">
-          sinc searches again on every sync.
-        </Text>
-        <SongRows songs={songs} label="Songs not found" />
-      </>
-    );
+    const notAdded = SERVICES.map((service) => {
+      const added = songs.filter((song) => song.notAdded && song.notFoundOn === service);
+      return { text: notAddedText(service, added.length), label: `Songs not added to ${serviceName(service)}`, songs: added };
+    });
+    const notFound = {
+      text: "sinc searches again on every sync.",
+      label: "Songs not found",
+      songs: songs.filter((song) => !song.notAdded),
+    };
+    return [...notAdded, notFound]
+      .filter((group) => group.songs.length > 0)
+      .map((group) => (
+        <Fragment key={group.label}>
+          <Text color="body" textWrap="pretty" display="block" className="pt-4 pb-2">
+            {group.text}
+          </Text>
+          <SongRows songs={group.songs} label={group.label} />
+        </Fragment>
+      ));
   }
   const isCompared = playlist.lastSyncedAt && playlist.links.length > 1;
   return <EmptySection title={isCompared ? "Every song is on both services" : "Songs that aren't found on a service appear here"} />;
