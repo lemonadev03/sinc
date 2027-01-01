@@ -59,6 +59,15 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
   `.drive/originals-2027-01-01/` (`swap.tpl.mts`, `remove.py`). Music doesn't answer scripts until macOS allows it.
 - When the original on Apple Music differs in length by more than 2.5 seconds, sinc still adds the compilation's version.
   Accepting a larger difference could add repeats.
+- A song sent without a reply (a timeout, a server error, or a run cut short) is never sent again, to avoid repeats. If
+  it didn't arrive, nothing reports it and the playlist can read "Up to date". The fix is to check the playlist later
+  and report the song, still without resending it.
+- The Apple Music version chosen for a song is saved and reused. A song matched to a compilation before PRs 13 and 14
+  goes into other playlists from that compilation, unless its saved version has been corrected.
+- The album a song was added from isn't saved. If the lookup fails and the next scheduled run skips the unchanged
+  playlist, sinc no longer knows that album and picks the artist's earliest release.
+- An edition with its own subtitle, such as "Album (Deluxe) - Subtitle", isn't recognized as an edition of "Album". It
+  ranks as another release by the artist.
 - `sync-check` failed as expected on 2026-12-31 (19:55 UTC), but no email about it is in Lesmon's work inbox. Check
   which address GitHub notifies.
 - `sync_runs` is never trimmed. It was 24 MB at the end of 2026.
