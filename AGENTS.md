@@ -52,12 +52,13 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
   Spotify and refresh the playlists.
 - Spotify's request allowance isn't published. If it pauses sinc again although unchanged playlists are skipped, the
   next step is a longer schedule (30 minutes instead of 10).
-- One Spotify playlist still holds repeats added by the duplicate bug fixed in PR 2. Its owner agreed to the cleanup and
-  the Apple Music side is done. The Spotify pause is over, so the rest can run once Lesmon says so. Steps are in
-  `.drive/opm-cleanup/NOTES.md`. The owner also still has the old Apple Music copy to delete.
-- Songs added to Apple Music before sinc preferred the artist's own release are still on compilations. Apple's API
-  can't remove or replace songs in a playlist, so correcting them means a new playlist, and the owner deletes the old
-  one. The list per playlist is in `.drive/originals-2027-01-01/` (`show.py` prints it). Waits for Lesmon's choice.
+- The owner of the playlist cleaned up on 2026-12-31 still has its old Apple Music copy to delete, and 5 songs in the new
+  copy are on compilations. Only that owner's Music app can remove them.
+- Correcting songs in an Apple Music playlist: Apple's API only adds, but the Music app on the owner's Mac also removes.
+  Pause sync for the playlist, add the right versions, check them, then remove the old entries there. The scripts are in
+  `.drive/originals-2027-01-01/` (`swap.tpl.mts`, `remove.py`). Music doesn't answer scripts until macOS allows it.
+- When the original on Apple Music differs in length by more than 2.5 seconds, sinc still adds the compilation's version.
+  Accepting a larger difference could add repeats.
 - `sync-check` failed as expected on 2026-12-31 (19:55 UTC), but no email about it is in Lesmon's work inbox. Check
   which address GitHub notifies.
 - `sync_runs` is never trimmed. It was 24 MB at the end of 2026.
