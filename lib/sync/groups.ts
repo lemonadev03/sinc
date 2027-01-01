@@ -45,6 +45,7 @@ export async function refreshProviderPlaylists(
         providerPlaylistId: p.providerPlaylistId,
         name: p.name,
         externalUrl: p.externalUrl,
+        imageUrl: p.imageUrl,
         editable: p.editable,
         ownerExternalId: p.ownerExternalId,
         providerRevision: p.providerRevision,
@@ -56,6 +57,7 @@ export async function refreshProviderPlaylists(
         set: {
           name: p.name,
           externalUrl: p.externalUrl,
+          imageUrl: p.imageUrl,
           editable: p.editable,
           ownerExternalId: p.ownerExternalId,
           providerRevision: p.providerRevision,

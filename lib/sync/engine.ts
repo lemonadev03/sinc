@@ -14,7 +14,7 @@ import {
 } from "@/db/schema";
 import { log } from "../log";
 import { ServiceError, checkLimit } from "../providers/http";
-import { IncompletePlaylistError, ProviderAuthError, ProviderRateLimitError, type MusicProviderAdapter, type Provider, type ProviderTrack } from "../providers/types";
+import { IncompletePlaylistError, ProviderAuthError, ProviderRateLimitError, type MusicProviderAdapter, type PlaylistHead, type Provider, type ProviderTrack } from "../providers/types";
 import { ingestProviderTrack, upsertTrackMapping } from "./tracks";
 import { dedupeKey, SongIndex, type SongIdentity } from "../normalize";
 import { getAdaptersForUser } from "../providers";
@@ -254,10 +254,10 @@ async function resolveUnmatched(
     );
 }
 
-/** The playlist's version, or null when there is none to compare and it has to be read. */
-async function currentRevision(adapter: MusicProviderAdapter, providerPlaylistId: string): Promise<string | null> {
+/** The playlist's version and picture, or null when there is no version to compare and it has to be read. */
+async function currentHead(adapter: MusicProviderAdapter, providerPlaylistId: string): Promise<PlaylistHead | null> {
   try {
-    return (await adapter.getPlaylistRevision?.(providerPlaylistId)) ?? null;
+    return (await adapter.getPlaylistHead?.(providerPlaylistId)) ?? null;
   } catch (err) {
     if (stopService(err)) throw err;
     return null; // the full read reports what is wrong
@@ -395,6 +395,7 @@ export async function syncCanonicalPlaylist(
         providerPlaylistId: providerPlaylists.providerPlaylistId,
         ppRowId: providerPlaylists.id,
         editable: providerPlaylists.editable,
+        imageUrl: providerPlaylists.imageUrl,
       })
       .from(playlistLinks)
       .innerJoin(providerPlaylists, eq(providerPlaylists.id, playlistLinks.providerPlaylistId))
@@ -437,7 +438,11 @@ export async function syncCanonicalPlaylist(
         if (stopped.has(provider)) continue;
         await checkLimit(db, provider);
         // Asked before the read: a change in between then counts as new next time.
-        const revision = await currentRevision(adapter, link.providerPlaylistId);
+        const head = await currentHead(adapter, link.providerPlaylistId);
+        const revision = head?.revision ?? null;
+        if (head && head.imageUrl !== link.imageUrl) {
+          await db.update(providerPlaylists).set({ imageUrl: head.imageUrl }).where(eq(providerPlaylists.id, link.ppRowId));
+        }
         if (
           trigger === "cron" && revision !== null && revision === link.readRevision &&
           link.readAt !== null && link.readAt.getTime() > Date.now() - FULL_READ_MS &&

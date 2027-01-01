@@ -38,6 +38,8 @@ export type PlaylistSummary = {
   name: string;
   /** Use with Cover and SyncRing. The same everywhere the playlist appears. */
   cover: number;
+  /** Its picture on Spotify, shown instead of the cover. Null when there is none. */
+  picture: string | null;
   status: PlaylistStatus;
   notFound: number;
   following: boolean;
@@ -114,6 +116,7 @@ export async function getPlaylists(userId: string, connections: Connection[], no
       id: playlist.id,
       name: playlist.name,
       cover: coverNumber(position),
+      picture: links.find((l) => l.playlistId === playlist.id && l.linked.provider === "spotify")?.linked.imageUrl ?? null,
       status: playlistStatus({ ...playlist, linked: linked.map((l) => l.provider), signedIn, lastRun, notFound: missing }, now),
       notFound: missing,
       following: followed.has(playlist.id),

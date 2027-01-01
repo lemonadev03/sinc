@@ -5,7 +5,9 @@ import {
   canonicalPlaylists,
   canonicalTracks,
   playlistFollows,
+  playlistLinks,
   playlistShares,
+  providerPlaylists,
   syncRuns,
   unmatchedTracks,
 } from "@/db/schema";
@@ -118,15 +120,21 @@ export async function getShareSlug(playlistId: string): Promise<string | null> {
   return share?.slug ?? null;
 }
 
-/** A shared playlist's cover: the one its owner sees. */
-export async function getSharedCover(playlistId: string): Promise<number> {
+/** A shared playlist's cover and picture: the ones its owner sees. */
+export async function getSharedCover(playlistId: string): Promise<{ cover: number; picture: string | null }> {
   const db = await getDb();
-  const [row] = await db.execute<{ before: number }>(sql`
-    select count(*)::int as before
+  const [row] = await db.execute<{ before: number; picture: string | null }>(sql`
+    select count(*)::int as before, (
+      select pp.image_url
+      from ${playlistLinks} l
+      join ${providerPlaylists} pp on pp.id = l.provider_playlist_id
+      where l.canonical_playlist_id = ${playlistId} and pp.provider = 'spotify'
+      limit 1
+    ) as picture
     from ${canonicalPlaylists} other
     join ${canonicalPlaylists} mine on mine.id = ${playlistId} and mine.user_id = other.user_id
     where (other.created_at, other.id) < (mine.created_at, mine.id)`);
-  return coverNumber(row?.before ?? 0);
+  return { cover: coverNumber(row?.before ?? 0), picture: row?.picture ?? null };
 }
 
 /** The viewer's own copy of a playlist they follow, or null. */

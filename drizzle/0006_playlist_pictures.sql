@@ -1,0 +1,1 @@
+ALTER TABLE "provider_playlists" ADD COLUMN "image_url" text;

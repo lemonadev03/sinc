@@ -4,6 +4,7 @@ import {
   IncompletePlaylistError,
   type CreatePlaylistInput,
   type MusicProviderAdapter,
+  type PlaylistHead,
   type ProviderPlaylist,
   type ProviderTrack,
   type TrackResolution,
@@ -52,12 +53,15 @@ async function tokenRequest(params: Record<string, string>, clientId: string, cl
 
 // --- API shapes ---
 
+type SpImage = { url?: string; width?: number | null };
+
 type SpPlaylist = {
   id: string;
   name: string;
   snapshot_id?: string;
   collaborative?: boolean;
   external_urls?: { spotify?: string };
+  images?: SpImage[] | null;
   owner?: { id?: string };
   // Feb 2026: playlist item summary renamed tracks -> items; `items` is only
   // populated for playlists the user owns. Keep `tracks` as a legacy fallback.
@@ -82,6 +86,15 @@ type SpTrack = {
 // Feb 2026: the item wrapper's key is `item` (episode-capable); `track` is the
 // deprecated duplicate we accept as a fallback.
 type SpPlaylistItemEntry = { item?: SpTrack | null; track?: SpTrack | null };
+
+/** The largest picture is shown at 208, so 416 pixels keep it sharp on every screen. */
+const PICTURE_WIDTH = 416;
+
+/** The smallest picture that's large enough, or the first: Spotify lists the widest first, and an uploaded one has no size. */
+function pictureUrl(images: SpImage[] | null | undefined): string | null {
+  const usable = (images ?? []).filter((image) => image.url?.startsWith("https://"));
+  return (usable.findLast((image) => (image.width ?? 0) >= PICTURE_WIDTH) ?? usable[0])?.url ?? null;
+}
 
 export class SpotifyAdapter implements MusicProviderAdapter {
   readonly provider = "spotify" as const;
@@ -120,6 +133,7 @@ export class SpotifyAdapter implements MusicProviderAdapter {
           providerPlaylistId: p.id,
           name: p.name,
           externalUrl: p.external_urls?.spotify ?? null,
+          imageUrl: pictureUrl(p.images),
           editable: p.collaborative === true || (p.owner?.id != null && p.owner.id === this.myExternalId),
           ownerExternalId: p.owner?.id ?? null,
           providerRevision: p.snapshot_id ?? null,
@@ -166,9 +180,11 @@ export class SpotifyAdapter implements MusicProviderAdapter {
     return out;
   }
 
-  async getPlaylistRevision(playlistId: string): Promise<string | null> {
-    const p = await this.api<{ snapshot_id?: string }>(`/playlists/${encodeURIComponent(playlistId)}?fields=snapshot_id`);
-    return p?.snapshot_id || null;
+  async getPlaylistHead(playlistId: string): Promise<PlaylistHead> {
+    const p = await this.api<Pick<SpPlaylist, "snapshot_id" | "images">>(
+      `/playlists/${encodeURIComponent(playlistId)}?fields=snapshot_id,images`
+    );
+    return { revision: p?.snapshot_id || null, imageUrl: pictureUrl(p?.images) };
   }
 
   async createPlaylist(input: CreatePlaylistInput): Promise<ProviderPlaylist> {
@@ -180,6 +196,7 @@ export class SpotifyAdapter implements MusicProviderAdapter {
       providerPlaylistId: p.id,
       name: p.name,
       externalUrl: p.external_urls?.spotify ?? null,
+      imageUrl: pictureUrl(p.images),
       editable: true,
       ownerExternalId: this.myExternalId,
       providerRevision: p.snapshot_id ?? null,

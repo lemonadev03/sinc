@@ -4,7 +4,7 @@ import * as schema from "@/db/schema";
 import type { AppDb } from "@/db";
 import { SpotifyAdapter } from "@/lib/providers/spotify";
 import { ServiceError } from "@/lib/providers/http";
-import { ProviderRateLimitError } from "@/lib/providers/types";
+import { ProviderRateLimitError, type PlaylistHead } from "@/lib/providers/types";
 import { syncCanonicalPlaylist, type SyncTrigger } from "@/lib/sync/engine";
 import { FakeAdapter, makeTestDb, seedCanonicalGroup, seedConnection, seedProviderPlaylist, seedUser, track } from "./helpers";
 
@@ -15,9 +15,10 @@ const two = (id: string) => track({ providerTrackId: id, isrc: "BBB000000002", t
 class VersionedAdapter extends FakeAdapter {
   reads = 0;
   revisionError: Error | null = null;
-  async getPlaylistRevision(id: string): Promise<string | null> {
+  imageUrl: string | null = null;
+  async getPlaylistHead(id: string): Promise<PlaylistHead> {
     if (this.revisionError) throw this.revisionError;
-    return JSON.stringify(this.playlists.get(id)!.items.map((t) => t.providerTrackId));
+    return { revision: JSON.stringify(this.playlists.get(id)!.items.map((t) => t.providerTrackId)), imageUrl: this.imageUrl };
   }
   async getPlaylistItems(id: string) {
     this.reads++;
@@ -71,7 +72,7 @@ describe("playlists Spotify says are unchanged", () => {
     // The saved version is newer than the contents that were read with it.
     const items = spotify.playlists.get("sp")!.items;
     items.push(two("sp2"));
-    await db.update(schema.playlistLinks).set({ readRevision: (await spotify.getPlaylistRevision("sp"))! })
+    await db.update(schema.playlistLinks).set({ readRevision: (await spotify.getPlaylistHead("sp")).revision })
       .where(eq(schema.playlistLinks.providerPlaylistId, spRow));
     apple.playlists.get("am")!.items.push(two("2"));
     expect(await sync()).toMatchObject({ spotifyAddedCount: 0 });
@@ -131,9 +132,33 @@ it("sends no further requests once the version check hits a limit", async () => 
   expect(link.readRevision).toBe(JSON.stringify(["sp1"]));
 });
 
-it("asks Spotify for the version only", async () => {
-  const fetch = vi.fn(async (_url: string | URL) => new Response(JSON.stringify({ snapshot_id: "v1" })));
+it("save a new picture without reading the songs, and keep it when Spotify doesn't answer", async () => {
+  const saved = async () =>
+    (await db.select().from(schema.providerPlaylists).where(eq(schema.providerPlaylists.id, spRow)))[0].imageUrl;
+  await sync();
+  spotify.reads = 0;
+  spotify.imageUrl = "https://pictures.example/new";
+  await sync();
+  expect(await saved()).toBe("https://pictures.example/new");
+  expect(spotify.reads).toBe(0);
+
+  spotify.revisionError = new ServiceError("spotify", "GET", 500);
+  await sync();
+  expect(await saved()).toBe("https://pictures.example/new");
+
+  spotify.revisionError = null;
+  spotify.imageUrl = null;
+  await sync();
+  expect(await saved()).toBeNull();
+});
+
+it("asks Spotify for the version and the picture only", async () => {
+  const images = [{ url: "https://pictures.example/own", width: null }];
+  const fetch = vi.fn(async (_url: string | URL) => new Response(JSON.stringify({ snapshot_id: "v1", images })));
   vi.stubGlobal("fetch", fetch);
-  expect(await new SpotifyAdapter(async () => "token", "me").getPlaylistRevision("a/b")).toBe("v1");
-  expect(String(fetch.mock.calls[0][0])).toBe("https://api.spotify.com/v1/playlists/a%2Fb?fields=snapshot_id");
+  expect(await new SpotifyAdapter(async () => "token", "me").getPlaylistHead("a/b")).toEqual({
+    revision: "v1",
+    imageUrl: "https://pictures.example/own",
+  });
+  expect(String(fetch.mock.calls[0][0])).toBe("https://api.spotify.com/v1/playlists/a%2Fb?fields=snapshot_id,images");
 });

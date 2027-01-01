@@ -27,6 +27,7 @@ describe("the message on a playlist's page", () => {
     id: "p",
     name: "Long Drive",
     cover: 1,
+    picture: null,
     status: "ok",
     notFound: 0,
     following: false,
@@ -183,10 +184,16 @@ it("leaves a running sync out of the activity", async () => {
 
 it("shows a shared playlist with its owner's cover and never the owner's email", async () => {
   const { db, owner } = await setup();
-  const second = await seedCanonicalGroup(db, owner, []);
+  const connection = await seedConnection(db, owner, "spotify");
+  const spotify = await seedProviderPlaylist(db, owner, connection, "spotify", "Shared");
+  await db.update(schema.providerPlaylists).set({ imageUrl: "https://pictures.example/shared" }).where(eq(schema.providerPlaylists.id, spotify));
+  const second = await seedCanonicalGroup(db, owner, [spotify]);
   await db.update(schema.canonicalPlaylists).set({ createdAt: new Date(Date.now() + 60_000) }).where(eq(schema.canonicalPlaylists.id, second));
   const seen = await getPlaylists(owner, [], now);
-  expect(await getSharedCover(second)).toBe(seen.find((p) => p.id === second)?.cover);
+  const mine = seen.find((p) => p.id === second)!;
+  expect(mine.picture).toBe("https://pictures.example/shared");
+  expect(await getSharedCover(second)).toEqual({ cover: mine.cover, picture: mine.picture });
+  expect(seen.find((p) => p.id !== second)?.picture).toBeNull();
 
   const share = await createOrGetShare(owner, second);
   expect(JSON.stringify(await getShareBySlug(share.ok ? share.slug : ""))).not.toContain("@");

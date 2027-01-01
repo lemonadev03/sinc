@@ -4,11 +4,15 @@ export type ProviderPlaylist = {
   providerPlaylistId: string;
   name: string;
   externalUrl: string | null;
+  /** The playlist's picture. Null when it has none, and always on Apple Music: those are only its name on a color. */
+  imageUrl: string | null;
   editable: boolean;
   ownerExternalId: string | null;
   providerRevision: string | null;
   trackCount: number;
 };
+
+export type PlaylistHead = { revision: string | null; imageUrl: string | null };
 
 export type ProviderTrack = {
   providerTrackId: string;
@@ -42,8 +46,8 @@ export interface MusicProviderAdapter {
   readonly provider: Provider;
   listPlaylists(): Promise<ProviderPlaylist[]>;
   getPlaylistItems(playlistId: string): Promise<ProviderTrack[]>;
-  /** A value that changes whenever the playlist does. Only for services that have one. */
-  getPlaylistRevision?(playlistId: string): Promise<string | null>;
+  /** The playlist's picture, and a value that changes whenever its songs do. Only for services that have one. */
+  getPlaylistHead?(playlistId: string): Promise<PlaylistHead>;
   createPlaylist(input: CreatePlaylistInput): Promise<ProviderPlaylist>;
   addTracks(playlistId: string, trackIds: string[]): Promise<void>;
   resolveTrack(canonical: {

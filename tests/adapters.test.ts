@@ -24,7 +24,7 @@ describe("SpotifyAdapter (real adapter, stubbed HTTP)", () => {
             offset === 0
               ? [
                   // Feb 2026 shape: item count under `items.total`, present for owned playlists
-                  { id: "pl1", name: "Gym", snapshot_id: "s1", external_urls: { spotify: "https://open.spotify.com/playlist/pl1" }, owner: { id: "me-user" }, items: { total: 12 } },
+                  { id: "pl1", name: "Gym", snapshot_id: "s1", external_urls: { spotify: "https://open.spotify.com/playlist/pl1" }, images: [640, 300, 60].map((width) => ({ url: `https://pictures.example/${width}`, width })), owner: { id: "me-user" }, items: { total: 12 } },
                   // followed playlist: no items summary at all
                   { id: "pl2", name: "Followed", owner: { id: "someone-else" }, tracks: { total: 3 } },
                 ]
@@ -46,9 +46,11 @@ describe("SpotifyAdapter (real adapter, stubbed HTTP)", () => {
       editable: true,
       ownerExternalId: "me-user",
       providerRevision: "s1",
+      imageUrl: "https://pictures.example/640", // 300 would be blurred at the largest size
       trackCount: 12, // read from items.total, not the pre-2026 tracks.total
     });
     expect(playlists[1].editable).toBe(false); // followed playlist, different owner
+    expect(playlists[1].imageUrl).toBeNull();
     expect(playlists[1].trackCount).toBe(3); // legacy fallback still honored
   });
 
