@@ -80,15 +80,30 @@ function albumKey(album: string | null | undefined): string {
   return album ? clean(album.replace(/\s+[-–—]\s*(?:single|ep)\s*$/i, "")) : "";
 }
 
-/** 0: the artist's own release. 1: somebody else's. 2: a compilation of several artists. */
-function releaseTier(artist: string, release: Release): number {
-  const own = normalizeArtist(primaryCredit(artist));
-  if (own && own === normalizeArtist(primaryCredit(release.albumArtist ?? ""))) return 0;
-  return release.compilation || clean(release.albumArtist ?? "") === "various artists" ? 2 : 1;
+/** "÷ (Deluxe)" and "÷", or a remaster and its original, are one album to a listener. */
+function baseAlbumKey(album: string | null | undefined): string {
+  const edition = /\s*(?:[([][^)\]]*|[-–—:]\s[^-–—:]*)\b(?:deluxe|expanded|extended|edition|version|remaster(?:ed)?|anniversary|bonus|explicit)\b[^)\]]*[)\]]?\s*$/i;
+  const base = album?.replace(/\s+[-–—]\s*(?:single|ep)\s*$/i, "").replace(edition, "");
+  return albumKey(base) || (base ?? "").trim().toLowerCase();
 }
 
-export function onMixedCompilation(artist: string, release: Release): boolean {
-  return releaseTier(artist, release) === 2;
+/** 0: the album the song was added from. 1: another edition of it. 2: a different album. */
+function albumDistance(wanted: string | null | undefined, album: string | null | undefined): number {
+  if (!wanted || !album) return 2;
+  if (albumKey(wanted) && albumKey(wanted) === albumKey(album)) return 0;
+  return baseAlbumKey(wanted) === baseAlbumKey(album) ? 1 : 2;
+}
+
+/** 0: the artist's own release. 1: the artist's own best-of or box set. 2: somebody else's. 3: a compilation of several artists. */
+function releaseTier(artist: string, release: Release): number {
+  const own = normalizeArtist(primaryCredit(artist));
+  if (own && own === normalizeArtist(primaryCredit(release.albumArtist ?? ""))) return release.compilation ? 1 : 0;
+  return release.compilation || clean(release.albumArtist ?? "") === "various artists" ? 3 : 2;
+}
+
+/** Whether this is the album the song was added from, or else the artist's own release, so there is nothing better to look for. */
+export function isOriginalRelease(song: { artist: string; albumHint?: string | null }, release: Release): boolean {
+  return song.albumHint ? albumDistance(song.albumHint, release.album) < 2 : releaseTier(song.artist, release) === 0;
 }
 
 /**
@@ -97,10 +112,8 @@ export function onMixedCompilation(artist: string, release: Release): boolean {
  * "Various Artists" albums, in no useful order.
  */
 export function compareReleases(song: { artist: string; albumHint?: string | null }, a: Release, b: Release): number {
-  const wanted = albumKey(song.albumHint);
-  const other = (r: Release) => Number(!wanted || albumKey(r.album) !== wanted);
   const date = (r: Release) => r.releaseDate || "9999";
-  return other(a) - other(b)
+  return albumDistance(song.albumHint, a.album) - albumDistance(song.albumHint, b.album)
     || releaseTier(song.artist, a) - releaseTier(song.artist, b)
     || (date(a) < date(b) ? -1 : date(a) > date(b) ? 1 : 0);
 }
