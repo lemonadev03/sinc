@@ -265,9 +265,12 @@ describe("never adds the same song twice", () => {
       const pair = await setupPair();
       const { db, userId, canonicalId, spotify, apple, amRow } = pair;
       // Both services say their playlist is unchanged, so scheduled runs skip the full read.
-      const revision = (fake: FakeAdapter, id: string) => async () => JSON.stringify(fake.playlists.get(id)!.items.map((t) => t.providerTrackId));
-      Object.assign(spotify, { getPlaylistRevision: revision(spotify, "sp-pl-1") });
-      Object.assign(apple, { getPlaylistRevision: revision(apple, "am-pl-1") });
+      const head = (fake: FakeAdapter, id: string) => async () => ({
+        revision: JSON.stringify(fake.playlists.get(id)!.items.map((t) => t.providerTrackId)),
+        imageUrl: null,
+      });
+      Object.assign(spotify, { getPlaylistHead: head(spotify, "sp-pl-1") });
+      Object.assign(apple, { getPlaylistHead: head(apple, "am-pl-1") });
       const add = apple.addTracks.bind(apple);
       const sent: string[][] = [];
       apple.addTracks = async (id, ids) => {

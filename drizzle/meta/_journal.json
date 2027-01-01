@@ -43,6 +43,13 @@
       "when": 1798700525197,
       "tag": "0005_unchanged_playlists",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798817614163,
+      "tag": "0006_playlist_pictures",
+      "breakpoints": true
     }
   ]
 }

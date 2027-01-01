@@ -30,7 +30,8 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
 - `Message`: `attention` needs an action, `error` is a failure, `info` is good to know.
 - `EmptyState` fills an empty page, `EmptySection` an empty tab or list.
 - `Dialog`, `Menu` (the More button) and `Field` (a labeled field with its error).
-- `SyncRing` shows a playlist's status, `Cover` only its artwork. Cover numbers come from `coverNumber`.
+- `SyncRing` shows a playlist's picture inside its status line, `Cover` the picture alone. Both take `picture` and
+  `cover`: the glass artwork stands in without a picture, numbered by `coverNumber`.
 - `Placeholder` in the content's shape on loading screens, with one `LoadingLabel`.
 - `PinnedBar`: a button above the phone tab bar. `Fade`: content ending behind any other pinned bar.
 - `playlist/`: the parts of the playlist page. `SongRows` also lists the songs of a shared playlist.
@@ -76,6 +77,9 @@ Use these before anything else; Astryx components fill the gaps. Props are docum
   by name.
 - A playlist's page loads every tab again on each refresh while it syncs (about 0.1 s for 1,250 songs). Refreshing
   the list of playlists and importing a shared playlist write row by row. Fine at today's sizes.
+- A playlist's picture comes from Spotify and is refreshed on each sync. A paused playlist keeps the last address; if
+  Spotify withdraws it, sinc's art shows until the playlist is resumed or the list is refreshed.
+- At 360 wide with text at 200%, the labels in the phone tab bar run together and off the screen.
 - A page that crashes shows the framework's own error text. `app/` has no error page yet.
 - postgres 4 and Astryx 0.7 are major upgrades, not started.
 

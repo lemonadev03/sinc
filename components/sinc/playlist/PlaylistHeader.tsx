@@ -76,7 +76,7 @@ export function PlaylistHeader({
 
       <VStack className="w-full shrink-0 gap-4 px-4 pt-2 pb-4 lg:flex-row lg:items-center lg:gap-8 lg:px-0 lg:pt-3 lg:pb-8">
         <HStack gap={4} vAlign="center" className="lg:contents">
-          <SyncRing cover={playlist.cover} status={playlist.status} size="page" />
+          <SyncRing cover={playlist.cover} picture={playlist.picture} status={playlist.status} size="page" />
           <VisuallyHidden>{statusLabel(playlist.status, playlist.notFound)}</VisuallyHidden>
           <PlaylistName className="flex-1 lg:hidden">{playlist.name}</PlaylistName>
         </HStack>

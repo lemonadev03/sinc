@@ -17,7 +17,7 @@ export function Post({
   timeZone,
 }: {
   post: FeedPost;
-  playlist: { name: string; cover: number };
+  playlist: { name: string; cover: number; picture: string | null };
   now: Date;
   timeZone: string;
 }) {
@@ -25,7 +25,7 @@ export function Post({
   const more = post.count - post.songs.length;
   return (
     <VStack as="article" className="relative w-full shrink-0 gap-3 border-b border-border py-6 lg:flex-row lg:gap-8 lg:py-8">
-      <Cover cover={playlist.cover} size={208} className="max-lg:hidden" />
+      <Cover cover={playlist.cover} picture={playlist.picture} size={208} className="max-lg:hidden" />
       <VStack className="min-w-0 flex-1 gap-3 lg:gap-6 lg:pt-1">
         <HStack className="w-full flex-wrap items-start gap-x-3 lg:flex-nowrap lg:gap-6">
           <Heading level={2} textWrap="pretty" className="min-w-0 flex-1 lg:truncate">
@@ -37,7 +37,7 @@ export function Post({
             <RelativeTime date={post.addedAt} now={now} timeZone={timeZone} />
           </Text>
         </HStack>
-        <Cover cover={playlist.cover} size="band" className="lg:hidden" />
+        <Cover cover={playlist.cover} picture={playlist.picture} size="band" className="lg:hidden" />
         <VStack className="w-full gap-3 pt-3 lg:gap-0 lg:pt-0">
           <Text type="label" color="body" textWrap="pretty" display="block" className="lg:pb-2">
             {songCount(post.count)} added to {serviceName(post.provider)}

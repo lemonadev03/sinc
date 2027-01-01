@@ -47,7 +47,7 @@ export function PlaylistRing({ playlist }: { playlist: PlaylistSummary }) {
   return (
     <VStack as="li" className="w-22 shrink-0 phone:w-25 lg:w-28">
       <RouterLink href={`/playlists/${playlist.id}`} className="focus-ring flex flex-col items-center gap-2 rounded-md">
-        <SyncRing cover={playlist.cover} status={playlist.status} size="row" />
+        <SyncRing cover={playlist.cover} picture={playlist.picture} status={playlist.status} size="row" />
         <VStack hAlign="center" className="w-full text-center">
           <Text
             weight="medium"

@@ -68,6 +68,7 @@ export const providerPlaylists = pgTable(
     providerPlaylistId: text("provider_playlist_id").notNull(),
     name: text("name").notNull(),
     externalUrl: text("external_url"),
+    imageUrl: text("image_url"), // Spotify only
     editable: boolean("editable").notNull().default(true),
     ownerExternalId: text("owner_external_id"),
     providerRevision: text("provider_revision"), // Spotify snapshot_id

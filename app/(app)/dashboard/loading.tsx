@@ -11,7 +11,7 @@ export default function HomeLoading() {
       <RingRow>
         {["", "", "", "", "max-lg:hidden", "max-lg:hidden"].map((only, i) => (
           <VStack key={i} gap={2} hAlign="center" className={`h-35 w-22 shrink-0 phone:w-25 lg:h-40 lg:w-28 ${only}`}>
-            <Placeholder className="size-22 rounded-full phone:size-25 lg:size-28" />
+            <Placeholder className="size-22 rounded-xl phone:size-25 lg:size-28" />
             <Placeholder className="h-3 w-18 rounded-xs" />
           </VStack>
         ))}
