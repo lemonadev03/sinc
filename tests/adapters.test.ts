@@ -152,7 +152,8 @@ describe("AppleMusicAdapter (real adapter, stubbed HTTP)", () => {
       vi.fn(async (url: string | URL) => {
         const u = String(url);
         if (u.includes("filter[isrc]=GBAAA0000042")) {
-          return jsonResponse({ data: [{ id: "42", type: "songs", attributes: { name: "Hit", artistName: "Star" } }] });
+          return jsonResponse({ data: [{ id: "42", type: "songs", attributes: { name: "Hit", artistName: "Star" },
+            relationships: { albums: { data: [{ id: "7", type: "albums", attributes: { name: "Hits", artistName: "Star" } }] } } }] });
         }
         throw new Error(`unexpected fetch: ${u}`);
       })
@@ -319,6 +320,27 @@ it("looks for the artist's release by title when the ISRC is only on compilation
   vi.stubGlobal("fetch", fetch);
   expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "2", matchMethod: "metadata" });
   expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "1", matchMethod: "isrc" });
+});
+
+it("finds the original album by title when the ISRC is only on the artist's best-of, and matches other editions of it", async () => {
+  const wanted = { ...song, isrc: "ZZAAA1234567", albumHint: "Daylight" };
+  const tour = onAlbum("1", "North Tour Favorites", "North", "2024-09-07", true);
+  const single = onAlbum("3", "Morning - Single", "North", "2020-02-01");
+  const deluxe = onAlbum("2", "Daylight (Deluxe Edition)", "North", "2020-05-01");
+  const live = onAlbum("4", "Daylight (Live in Manila)", "North", "2020-05-01");
+  const found = (...songs: object[]) => jsonResponse({ results: { songs: { data: songs } } });
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(jsonResponse({ data: [tour] }))
+    .mockResolvedValueOnce(found(live, single, deluxe))
+    .mockResolvedValueOnce(jsonResponse({ data: [live, single, deluxe] }))
+    .mockResolvedValueOnce(jsonResponse({ data: [single] }))
+    .mockResolvedValueOnce(found())
+    .mockResolvedValueOnce(jsonResponse({ data: [single, deluxe] }));
+  vi.stubGlobal("fetch", fetch);
+  expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "2", matchMethod: "metadata" });
+  expect(await apple.resolveTrack(wanted)).toMatchObject({ providerTrackId: "3", matchMethod: "isrc" });
+  expect(await apple.resolveTrack({ ...wanted, albumHint: "Daylight (Remastered 2024)" })).toMatchObject({ providerTrackId: "2", matchMethod: "isrc" });
+  expect(fetch).toHaveBeenCalledTimes(6);
 });
 
 it("adds the song from its own album on Spotify, not from a compilation", async () => {

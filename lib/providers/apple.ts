@@ -8,7 +8,7 @@ import {
   type ProviderTrack,
   type TrackResolution,
 } from "./types";
-import { compareReleases, isrcResultPlausible, metadataMatches, normalizeIsrc, onMixedCompilation, primaryCredit, type Release } from "../normalize";
+import { compareReleases, isOriginalRelease, isrcResultPlausible, metadataMatches, normalizeIsrc, primaryCredit, type Release } from "../normalize";
 
 const API = "https://api.music.apple.com";
 
@@ -233,7 +233,9 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
     const rank = (a: AmResource, b: AmResource) =>
       Number(!!b.attributes?.playParams) - Number(!!a.attributes?.playParams)
       || compareReleases(canonical, release(a), release(b)) || (distance(a) < distance(b) ? -1 : distance(a) > distance(b) ? 1 : 0);
-    let compilationOnly: TrackResolution | null = null;
+    const matched = (s: AmResource, matchMethod: "isrc" | "metadata"): TrackResolution =>
+      ({ status: "matched", providerTrackId: s.id, providerUri: null, matchMethod, confidence: matchMethod === "isrc" ? 95 : 80 });
+    let byIsrc: AmResource | null = null;
     if (isrc) {
       const res = await this.api<{ data: AmResource[] }>(`${catalog}/songs?filter[isrc]=${isrc}&include=albums`);
       const song = res.data?.filter(eligible)
@@ -245,15 +247,14 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
         }))
         .sort(rank)[0];
       if (song) {
-        const match = { status: "matched", providerTrackId: song.id, providerUri: null, matchMethod: "isrc", confidence: 95 } as const;
-        if (!onMixedCompilation(canonical.artist, release(song))) return match;
-        // The artist's own release can carry another ISRC, so look for it by title before settling.
-        compilationOnly = match;
+        // The original can carry another ISRC than the best-ofs and compilations, so look for it by title before settling.
+        if (isOriginalRelease(canonical, release(song))) return matched(song, "isrc");
+        byIsrc = song;
       }
     }
 
     const term = `${canonical.title} ${primaryCredit(canonical.artist)}`.trim();
-    if (!term) return compilationOnly ?? { status: "unmatched", reason: "missing title/artist" };
+    if (!term) return byIsrc ? matched(byIsrc, "isrc") : { status: "unmatched", reason: "missing title/artist" };
     const search = await this.api<{ results: { songs?: { data: AmResource[] } } }>(
       `${catalog}/search?term=${encodeURIComponent(term)}&types=songs&limit=10`
     );
@@ -268,10 +269,8 @@ export class AppleMusicAdapter implements MusicProviderAdapter {
       : [];
     const albums = new Map(withAlbums.map((s) => [s.id, s.relationships]));
     const best = found.map((s) => ({ ...s, relationships: albums.get(s.id) ?? s.relationships })).sort(rank)[0];
-    if (compilationOnly && (!best?.attributes?.playParams || onMixedCompilation(canonical.artist, release(best)))) return compilationOnly;
-    if (best) {
-      return { status: "matched", providerTrackId: best.id, providerUri: null, matchMethod: "metadata", confidence: 80 };
-    }
+    if (byIsrc && (!best || rank(byIsrc, best) <= 0)) return matched(byIsrc, "isrc");
+    if (best) return matched(best, "metadata");
     return { status: "unmatched", reason: "no catalog match in storefront" };
   }
 
